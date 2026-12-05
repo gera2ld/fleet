@@ -17,10 +17,14 @@ async function run(host: string, script: string): Promise<never> {
 const rel = (p: string) => p.replace(/^\/+/, "");
 
 // Server disks are never mounted; `--` keeps a leading flag in cmd for the
-// helper, not for us.
+// helper, not for us. Each arg is quoted for the remote shell, as in `exec`,
+// so spaces and metacharacters arrive verbatim; want a shell, pass `sh -c`.
 export function volumeRun(vol: string, host: string, cmd: string[]): Promise<never> {
   sshTarget(host); // fail early on unknown server
-  return run(host, `${guard(vol)}docker run --rm -i -v '${vol}:/v' alpine ${cmd.join(" ")}`);
+  return run(
+    host,
+    `${guard(vol)}docker run --rm -i -v '${vol}:/v' alpine ${cmd.map((a) => shQuote(a)).join(" ")}`,
+  );
 }
 
 // Bytes travel via stdio, so `> file` at the call site streams through,
