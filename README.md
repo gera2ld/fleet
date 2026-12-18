@@ -53,7 +53,7 @@ A deploy:
 
 Volumes and backups:
 
-- Declared volumes are **external** — the name must match the Compose template. `up` gates on existence; `setup-volumes` creates and seeds only when empty; `push-volumes` overwrites explicitly.
+- Declared volumes are **external** — the name must match the Compose template. `up` gates on existence and pushes only the generated files a `prepare` hook returns as `push`; `setup-volumes` creates and seeds only when empty; `push-volumes` overwrites explicitly.
 - A volume's `backup` set (`sqlite` and/or `file`) is snapshotted as one restic snapshot, tagged `fleet`/`svc=<svc>`/`vol=<vol>`. SQLite entries are staged with `.backup` first, so a live database is safe to copy.
 - A live database with a Compose-managed data volume declares `backup.dumps` instead: each command runs inside the service's own container and its stdout becomes `/<svc>/dumps/<name>.sql` in a snapshot.
 - Restic credentials come from an encrypted env file (`_envs/fleet-backup.env.enc` by default), unlocked by `FLEET_ENCRYPTION_KEY` from the vault.

@@ -135,7 +135,12 @@ export type ValidateCtx = {
   dirFor(vol: string): string;
 };
 export type ValidateFn = (ctx: ValidateCtx) => Promise<void>;
-export type PrepareFn = () => Promise<void> | void;
+// What `up` pushes on every run: per declared volume, the targets `prepare`
+// generates — an exact target, or a prefix ending in `/` for a directory.
+// Hand-written volume config stays out of it, so edits made on the box survive
+// until an explicit `push-volumes`.
+export type PrepareResult = { push?: Record<string, string[]> };
+export type PrepareFn = () => Promise<PrepareResult | void> | PrepareResult | void;
 export type ServiceHook = { default: Table; prepare?: PrepareFn; validate?: ValidateFn };
 
 export async function loadService(svc: string): Promise<ServiceHook | undefined> {
@@ -165,6 +170,7 @@ export async function prepareService(svc: string, opts: { force?: boolean } = {}
     if (opts.force) fail(`${svc}: no prepare.ts — nothing to prepare`);
     return;
   }
+  // The push set only matters to `up`; the verb just generates.
   await runService(svc, hook, opts);
 }
 
@@ -172,9 +178,26 @@ export async function runService(
   svc: string,
   hook: ServiceHook,
   opts: { force?: boolean } = {},
-): Promise<void> {
-  await hook.prepare?.();
+): Promise<PrepareResult> {
+  const result = (await hook.prepare?.()) ?? {};
+  checkResult(svc, result);
   await run(svc, hook.default, opts);
+  return result;
+}
+
+function checkResult(svc: string, result: unknown): asserts result is PrepareResult {
+  const where = `${svc}/prepare.ts: prepare()`;
+  if (typeof result !== "object" || result === null)
+    fail(`${where} must return an object or nothing`);
+  const push = (result as PrepareResult).push;
+  if (push === undefined) return;
+  if (typeof push !== "object" || push === null)
+    fail(`${where}: 'push' must map volumes to targets`);
+  for (const [vol, targets] of Object.entries(push)) {
+    if (!Array.isArray(targets) || targets.some((t) => typeof t !== "string" || t === "")) {
+      fail(`${where}: push '${vol}' must be a list of non-empty targets`);
+    }
+  }
 }
 
 // Env goes in on stdin as `--env-file /dev/stdin`, so no value reaches argv, ps

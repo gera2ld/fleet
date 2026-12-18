@@ -13,8 +13,9 @@ import {
   publicPorts,
   serviceDir,
   volumeFiles,
+  type VolumeFile,
 } from "./inv";
-import { loadService, runService } from "./prepare";
+import { loadService, runService, type PrepareResult } from "./prepare";
 
 async function renderFile(tmplPath: string, destPath: string, svc: string, host: string) {
   // FLEET_HOST is the renderer's own per-host assertion, spread last so a
@@ -105,20 +106,56 @@ function checkPublishedPorts(svc: string, host: string, compose: unknown) {
   }
 }
 
-// Preview per-host files into _tmp/<host>/<svc>/; nothing is pushed. teardown
+// Volume -> the declared targets prepare() asked `up` to push. Every entry must
+// match at least one declared file of a declared volume, so a typo fails the
+// render instead of silently pushing nothing.
+export type PushSet = Map<string, string[]>;
+
+function resolvePush(svc: string, files: VolumeFile[], result: PrepareResult): PushSet {
+  const out: PushSet = new Map();
+  for (const [vol, entries] of Object.entries(result.push ?? {})) {
+    const declared = files.filter((f) => f.vol === vol).map((f) => f.target);
+    if (declared.length === 0) {
+      throw new InventoryError(
+        `${svc}/prepare.ts: push names volume '${vol}', which declares no files`,
+      );
+    }
+    const picked = new Set<string>();
+    for (const entry of entries) {
+      const hits = declared.filter((t) =>
+        entry.endsWith("/") ? t.startsWith(entry) : t === entry,
+      );
+      if (hits.length === 0) {
+        throw new InventoryError(
+          `${svc}/prepare.ts: push '${entry}' matches no declared file of volume '${vol}'`,
+        );
+      }
+      for (const t of hits) picked.add(t);
+    }
+    out.set(vol, [...picked]);
+  }
+  return out;
+}
+
+// Preview per-host files into _tmp/<host>/<svc>/; nothing is pushed here, but
+// the set prepare() wants `up` to push comes back with the host names. teardown
 // skips the render hooks, so `down` still works when the derived env no longer
 // validates.
 export async function render(
   svc: string,
   hosts: string[],
   opts: { teardown?: boolean } = {},
-): Promise<string[]> {
+): Promise<{ names: string[]; push: PushSet }> {
   const names = hostsFor(svc, hosts);
   if (names.length === 0) throw new InventoryError("no hosts selected");
   const teardown = opts.teardown === true;
   const hook = teardown ? undefined : await loadService(svc);
-  if (hook) await runService(svc, hook);
+  const result = hook ? await runService(svc, hook) : {};
   const files = volumeFiles(svc);
+  const push = resolvePush(svc, files, result);
+  for (const [vol, targets] of push) {
+    console.log(`prepare: ${svc} pushes ${targets.length} file(s) to volume '${vol}' on up`);
+  }
   for (const name of names) {
     const out = join(TMP_DIR, name, svc);
     await renderFile(join(serviceDir(svc), "compose.yml.tmpl"), join(out, "compose.yml"), svc, name);
@@ -163,5 +200,5 @@ export async function render(
       `rendered _tmp/${name}/${svc}/compose.yml + ${rendered} template(s), ${files.length - rendered} raw file(s)`,
     );
   }
-  return names;
+  return { names, push };
 }

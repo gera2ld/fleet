@@ -9,7 +9,17 @@ export {
   prepareService,
   runService,
 } from "./fleet/prepare";
-export type { Env, Kind, Row, Table, ValidateCtx, ValidateFn, ServiceHook } from "./fleet/prepare";
+export type {
+  Env,
+  Kind,
+  Row,
+  Table,
+  ValidateCtx,
+  ValidateFn,
+  PrepareFn,
+  PrepareResult,
+  ServiceHook,
+} from "./fleet/prepare";
 export {
   ROOT,
   SCRIPTS,

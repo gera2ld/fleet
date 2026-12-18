@@ -8,8 +8,10 @@ import { containerLookup, execSpec, composeRemote, shQuote } from "./remote";
 import { render } from "./render";
 
 // Best-effort pull, then stream the rendered compose via stdin and `up -d`
-// (falls back to local images when the registry hiccups). Never touches volume
-// data, so remote edits survive; push-volumes writes config explicitly.
+// (falls back to local images when the registry hiccups). The only volume
+// files it writes are the ones prepare() returned as `push` — generated build
+// output; hand-written config is left alone, so remote edits survive and
+// push-volumes writes it explicitly.
 // forceRecreate is what you want after pushing volume content, since compose
 // would otherwise see an unchanged config and leave the container alone.
 // removeOrphans drops containers of this project whose service left the compose
@@ -19,7 +21,7 @@ export async function up(
   hosts: string[],
   opts: { forceRecreate?: boolean; removeOrphans?: boolean } = {},
 ) {
-  const names = await render(svc, hosts);
+  const { names, push } = await render(svc, hosts);
   const vols = Object.keys(service(svc).volumes);
   const verb = ["up -d", opts.forceRecreate && "--force-recreate", opts.removeOrphans && "--remove-orphans"]
     .filter(Boolean)
@@ -37,6 +39,18 @@ export async function up(
         console.error(
           `FAIL: ${name}: volume '${vol}' not found — run '${CLI} setup-volumes ${svc} ${name}' first`,
         );
+        ok = false;
+      }
+    }
+    if (!ok) {
+      bad = 1;
+      continue;
+    }
+    for (const [vol, targets] of push) {
+      try {
+        await pushVolume(svc, vol, targets, name);
+      } catch (e) {
+        console.error(`FAIL: ${name}: volume '${vol}': ${e instanceof Error ? e.message : e}`);
         ok = false;
       }
     }
@@ -83,10 +97,12 @@ function permsStep(svc: string, vol: string, targets: string[]): string {
   return ` && ${helper} chmod 666 ${paths} && ${helper} chmod 777 ${dirs}`;
 }
 
-// One tar-stream per volume, over stdin (server disks are never mounted). The
-// remote shell creates the volume, extracts into it, then fixes permissions on
-// exactly the pushed paths. Extraction is additive — tar only overwrites
-// archived members, so remote-only files (a runtime-generated sites file) stay.
+// One tar-stream per volume, over stdin (server disks are never mounted),
+// carrying exactly the given targets — never the whole staged directory, which
+// may hold leftovers of an older render. The remote shell creates the volume,
+// extracts into it, then fixes permissions on exactly the pushed paths.
+// Extraction is additive — tar only overwrites archived members, so
+// remote-only files (a runtime-generated sites file) stay.
 async function pushVolume(svc: string, vol: string, targets: string[], name: string) {
   const stagedir = join(TMP_DIR, name, svc, vol);
   for (const t of targets) {
@@ -98,7 +114,7 @@ async function pushVolume(svc: string, vol: string, targets: string[], name: str
     ` && docker run --rm -i -v '${vol}:/t' alpine tar -xf - -C /t` +
     permsStep(svc, vol, targets);
   // COPYFILE_DISABLE keeps macOS tar from injecting ._* AppleDouble files.
-  await $`COPYFILE_DISABLE=1 tar -cf - -C ${stagedir} . | ${execSpec(name, script)}`;
+  await $`COPYFILE_DISABLE=1 tar -cf - -C ${stagedir} -- ${targets} | ${execSpec(name, script)}`;
   console.log(`pushed ${targets.length} file(s) to volume '${vol}' on ${name}`);
 }
 
@@ -121,7 +137,7 @@ export async function pushVolumes(svc: string, hosts: string[]) {
   const files = volumeFiles(svc);
   if (files.length === 0)
     throw new InventoryError(`${svc} declares no volume files — nothing to push`);
-  const names = await render(svc, hosts);
+  const { names } = await render(svc, hosts);
   // One tar-stream per volume (not per file): group targets preserving order.
   const byVol = new Map<string, string[]>();
   for (const f of files) {
@@ -155,7 +171,7 @@ export async function pushVolumes(svc: string, hosts: string[]) {
 // `up --force-recreate` is the path when the config or image changed).
 // Renders first so a broken template fails before anything is touched.
 export async function restart(svc: string, hosts: string[]) {
-  const names = await render(svc, hosts);
+  const { names } = await render(svc, hosts);
   let bad = 0;
   for (const name of names) {
     const target = sshTarget(name);
@@ -177,7 +193,7 @@ export async function down(
   hosts: string[],
   opts: { removeOrphans?: boolean } = {},
 ) {
-  const names = await render(svc, hosts, { teardown: true });
+  const { names } = await render(svc, hosts, { teardown: true });
   let bad = 0;
   for (const name of names) {
     const target = sshTarget(name);
@@ -199,7 +215,7 @@ export async function down(
 export async function setupVolumes(svc: string, hosts: string[]) {
   const vols = Object.keys(service(svc).volumes);
   if (vols.length === 0) throw new InventoryError(`${svc} declares no volumes`);
-  const names = await render(svc, hosts);
+  const { names } = await render(svc, hosts);
   const byVol = new Map<string, string[]>();
   for (const f of volumeFiles(svc)) {
     const list = byVol.get(f.vol);

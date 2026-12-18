@@ -81,7 +81,8 @@ env:
 - `volumes` with a file map are pushed config. Pushed files get `444`;
   `writable: true` gives `666` on the files and `777` on the directories above.
 - `setup-volumes` creates declared volumes and seeds them only when empty.
-  `push-volumes` overwrites config explicitly. Never rename a live volume —
+  `push-volumes` overwrites config explicitly; `up` pushes only the files a
+  `prepare` hook returns as `push` (see below). Never rename a live volume —
   the compose key is its identity (`<project>_<key>`).
 
 ## The Compose template: `compose.yml.tmpl`
@@ -128,9 +129,11 @@ const kinds: Record<string, Kind> = {
 
 const hook: ServiceHook = {
   default: define(rows, kinds),
-  // optional, runs once per render before the table:
+  // optional, runs once per render before the table; may return the
+  // generated volume files `up` should push every time:
   prepare: async () => {
     /* generate other artifacts */
+    return { push: { myservice_data: ["scripts/", "manifest.json"] } };
   },
   // optional, runs per host after that host's files exist:
   validate: async (ctx) => {
@@ -152,6 +155,14 @@ export default hook.default;
   never the value. `down` skips prepare.
 - A kind must be able to `verify` a committed value against its input.
   For randomised transforms, verify by inverting (decrypt and compare).
+- `prepare` may return `{ push: { <vol>: [<target>, "<dir>/", …] } }`: the
+  build output it generated, which `up` pushes into the volume on every run
+  (only those files, after the volume check, before `compose up`). An entry is
+  an exact declared target, or a prefix ending in `/`; one matching no declared
+  file of that volume fails the render. Leave hand-written config off it, so
+  edits on the box survive until `push-volumes`. `up` does not recreate, so a
+  long-running process that reads a pushed file at start still needs
+  `--force-recreate`.
 - `validate(ctx)` gets `{ host, root, env, dirFor(vol) }` with the rendered
   compose in `ctx.root` and a staged volume tree from `ctx.dirFor(vol)`.
   `dockerValidate` runs the service's own image — never a different build,
