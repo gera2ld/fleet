@@ -65,11 +65,11 @@ function ActionMenu(props: {
 }
 
 const tone: Record<Cell["state"], string> = {
-  up: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 ring-emerald-500/30",
-  partial: "bg-amber-500/15 text-amber-700 dark:text-amber-400 ring-amber-500/30",
-  stopped: "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400 ring-zinc-500/30",
-  none: "bg-red-500/15 text-red-600 dark:text-red-400 ring-red-500/30",
-  unreachable: "bg-red-500/15 text-red-600 dark:text-red-400 ring-red-500/30",
+  up: "bg-success/15 text-success ring-success/30",
+  partial: "bg-warning/15 text-warning ring-warning/30",
+  stopped: "bg-muted text-muted-foreground ring-border",
+  none: "bg-destructive/15 text-destructive ring-destructive/30",
+  unreachable: "bg-destructive/15 text-destructive ring-destructive/30",
 };
 
 function title(cell: Cell): string {
@@ -111,7 +111,7 @@ function StatusCell(props: {
               </Show>
             </span>
             <Show when={c().outdated}>
-              <span class="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+              <span class="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-warning">
                 NEW
               </span>
             </Show>
@@ -119,7 +119,7 @@ function StatusCell(props: {
               <span class="text-[10px] text-muted-foreground">off-scope</span>
             </Show>
             <Show when={c().orphans > 0}>
-              <span class="text-[10px] text-red-600 dark:text-red-400">
+              <span class="text-[10px] text-destructive">
                 {c().orphans} orphan{c().orphans > 1 ? "s" : ""}
               </span>
             </Show>
@@ -156,7 +156,7 @@ export function Services() {
             <For each={report()!.services} keyed={(s) => s.name}>
               {(s) => (
                 <TableRow
-                  class={s().scope.some((h) => s().cells[h]?.warn) ? "bg-red-500/[0.03]" : ""}
+                  class={s().scope.some((h) => s().cells[h]?.warn) ? "bg-destructive/[0.03]" : ""}
                 >
                   <TableCell class={cn("font-medium", pinned)}>
                     <ActionMenu

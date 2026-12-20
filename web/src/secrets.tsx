@@ -64,11 +64,11 @@ export function Secrets() {
             {report()!.vault} entries
             <Show when={counts().missing > 0}>
               {" · "}
-              <span class="text-red-600 dark:text-red-400">{counts().missing} missing</span>
+              <span class="text-destructive">{counts().missing} missing</span>
             </Show>
             <Show when={counts().unused > 0}>
               {" · "}
-              <span class="text-amber-700 dark:text-amber-400">{counts().unused} unused</span>
+              <span class="text-warning">{counts().unused} unused</span>
             </Show>
           </span>
         </Show>

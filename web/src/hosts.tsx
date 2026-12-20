@@ -51,7 +51,7 @@ export function Hosts() {
                         {(h) => {
                           const c = d.cells[h];
                           if (report()!.unreachable.includes(h))
-                            return <TableCell class="text-red-600 dark:text-red-400">?</TableCell>;
+                            return <TableCell class="text-destructive">?</TableCell>;
                           if (!c) return <TableCell class="text-muted-foreground/40">·</TableCell>;
                           return (
                             <TableCell>
@@ -60,9 +60,9 @@ export function Hosts() {
                                   <span
                                     class={cn(
                                       c.pct >= 90
-                                        ? "text-red-600 dark:text-red-400"
+                                        ? "text-destructive"
                                         : c.pct >= 80
-                                          ? "text-amber-700 dark:text-amber-400"
+                                          ? "text-warning"
                                           : "",
                                     )}
                                   >
@@ -77,10 +77,10 @@ export function Hosts() {
                                     class={cn(
                                       "h-full rounded-full",
                                       c.pct >= 90
-                                        ? "bg-red-500"
+                                        ? "bg-destructive"
                                         : c.pct >= 80
-                                          ? "bg-amber-500"
-                                          : "bg-emerald-500",
+                                          ? "bg-warning"
+                                          : "bg-success",
                                     )}
                                     style={{ width: `${Math.min(100, c.pct)}%` }}
                                   />
@@ -120,7 +120,7 @@ export function Hosts() {
         <Show when={report()!.reboots.length > 0}>
           <Card>
             <CardHeader>
-              <CardTitle class="text-amber-700 dark:text-amber-400">Reboot needed</CardTitle>
+              <CardTitle class="text-warning">Reboot needed</CardTitle>
             </CardHeader>
             <CardContent class="grid gap-1 text-sm">
               <For each={report()!.reboots}>
@@ -163,9 +163,7 @@ export function Hosts() {
                             return (
                               <TableCell class="text-xs">
                                 {base}
-                                {c.outdated > 0 ? (
-                                  <span class="ml-1 text-amber-700 dark:text-amber-300">NEW</span>
-                                ) : null}
+                                {c.outdated > 0 ? <span class="ml-1 text-warning">NEW</span> : null}
                               </TableCell>
                             );
                           }}

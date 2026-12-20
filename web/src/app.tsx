@@ -78,7 +78,7 @@ function Header() {
               title={describe(job())}
               onClick={() => select(job().id)}
             >
-              <span class="size-2 shrink-0 animate-pulse rounded-full bg-sky-400" />
+              <span class="size-2 shrink-0 animate-pulse rounded-full bg-info" />
               {/* Small screens keep the dot; its title names the job. */}
               <span class="hidden truncate font-mono md:inline">{describe(job())}</span>
               <span class="hidden shrink-0 text-muted-foreground md:inline">
@@ -201,7 +201,7 @@ export function App(props: { children?: JSX.Element }) {
         {/* The sidebar: jobs today, room for other panels later. */}
         <Show when={sidebarOpen()}>
           <div
-            class="absolute inset-0 z-20 bg-black/40 lg:hidden"
+            class="absolute inset-0 z-20 bg-background/70 backdrop-blur-[2px] lg:hidden"
             aria-hidden="true"
             onClick={() => setSidebarOpen(false)}
           />

@@ -9,14 +9,30 @@ export function Logo() {
     <svg viewBox="0 0 32 32" class="size-7 shrink-0" role="img" aria-label="fleet">
       <defs>
         <linearGradient id="fleet-logo" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#38bdf8" />
-          <stop offset="1" stop-color="#2563eb" />
+          <stop offset="0" style={{ "stop-color": "var(--brand)" }} />
+          <stop offset="1" style={{ "stop-color": "var(--brand-strong)" }} />
         </linearGradient>
       </defs>
       <rect width="32" height="32" rx="8" fill="url(#fleet-logo)" />
-      <rect x="12.5" y="7.5" width="7" height="7" rx="1.6" fill="white" />
-      <rect x="8.5" y="16" width="7" height="7" rx="1.6" fill="white" opacity="0.85" />
-      <rect x="16.5" y="16" width="7" height="7" rx="1.6" fill="white" opacity="0.6" />
+      <rect x="12.5" y="7.5" width="7" height="7" rx="1.6" class="fill-brand-foreground" />
+      <rect
+        x="8.5"
+        y="16"
+        width="7"
+        height="7"
+        rx="1.6"
+        class="fill-brand-foreground"
+        opacity="0.85"
+      />
+      <rect
+        x="16.5"
+        y="16"
+        width="7"
+        height="7"
+        rx="1.6"
+        class="fill-brand-foreground"
+        opacity="0.6"
+      />
     </svg>
   );
 }
@@ -96,7 +112,7 @@ export function RefreshRing() {
             stroke-dasharray={`${C}`}
             stroke-dashoffset={`${C * (1 - left())}`}
             transform="rotate(-90 16 16)"
-            class="stroke-sky-500 transition-[stroke-dashoffset] duration-1000 ease-linear"
+            class="stroke-info transition-[stroke-dashoffset] duration-1000 ease-linear"
           />
         </Show>
         <Show

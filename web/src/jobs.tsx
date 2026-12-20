@@ -3,10 +3,10 @@ import { cn } from "~/lib/utils";
 import { ago, describe, jobs, log, now, select, selectedId, type JobSummary } from "./api";
 
 const dot: Record<JobSummary["state"], string> = {
-  running: "bg-sky-400 animate-pulse",
-  ok: "bg-emerald-400",
-  failed: "bg-red-400",
-  error: "bg-red-400",
+  running: "bg-info animate-pulse",
+  ok: "bg-success",
+  failed: "bg-destructive",
+  error: "bg-destructive",
 };
 
 // Colour codes never mean anything in the browser. Matching ESC is the point.
@@ -65,16 +65,12 @@ export function Jobs() {
         </div>
         <pre
           ref={(el) => (pre = el)}
-          class="min-h-0 flex-1 overflow-auto bg-muted/60 dark:bg-black/40 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap"
+          class="min-h-0 flex-1 overflow-auto bg-muted/60 px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap"
         >
           <For each={log()}>
             {(e) => {
               follow();
-              return (
-                <span class={e.stream === "err" ? "text-amber-700 dark:text-amber-300/90" : ""}>
-                  {plain(e.text)}
-                </span>
-              );
+              return <span class={e.stream === "err" ? "text-warning" : ""}>{plain(e.text)}</span>;
             }}
           </For>
         </pre>
