@@ -20,7 +20,8 @@ import {
   sshTarget,
 } from "./inv";
 import { loadEnv } from "../shared/load-env";
-import { containerLookup, execSpec, shQuote } from "./remote";
+import { containerLookup, execSpec, shQuote, type HostsResult } from "./remote";
+import { sh } from "./out";
 import { readSecret } from "./prepare";
 
 // SCRATCH stages one snapshot and is removed after every run. CACHE persists:
@@ -101,17 +102,11 @@ function epilogue(): string {
   return `rc=$?\n` + `docker volume rm -f "$W" >/dev/null 2>&1 || true\n` + `exit $rc\n`;
 }
 
-// The one direct spawn: `$` cannot write to stdin, and the env file must not
-// touch disk. stdio stays inherited so restic's progress and errors show.
+// A direct spawn: `$` cannot write to stdin, and the env file must not touch
+// disk. Output follows the sink so restic's progress and errors show.
 async function runScript(cmd: string[], envFile: string): Promise<number> {
   if (process.env.FLEET_DEBUG_BACKUP) console.error(`backup: ${cmd.join(" ")}`);
-  const proc = Bun.spawn({
-    cmd,
-    stdin: new Blob([envFile]),
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  return await proc.exited;
+  return await sh(cmd, { stdin: new Blob([envFile]) });
 }
 
 async function runCmd(cmd: string[], envFile: string): Promise<never> {
@@ -149,7 +144,7 @@ const scratch = (dst: string) => `-v "$W":${shQuote(dst)}`;
 // staged under /.fleet, `file` entries read off the live volume (mounted
 // read-only). No narrower mode — a partial snapshot would be the newest match
 // for the next restore.
-export async function resticBackup(vol: string, host: string) {
+export async function resticBackup(vol: string, host: string): Promise<{ ok: boolean }> {
   sshTarget(host); // fail early on unknown server
   const svc = owner(vol);
   const entries = backupEntries(svc, vol);
@@ -184,7 +179,9 @@ export async function resticBackup(vol: string, host: string) {
     ].join(" &&\n") +
     "\n" +
     epilogue();
-  await runCmd(execSpec(host, script), envFile);
+  const code = await runScript(execSpec(host, script), envFile);
+  if (code !== 0) console.error(`FAIL: restic backup of '${vol}' on ${host} (exit ${code})`);
+  return { ok: code === 0 };
 }
 
 // Nothing may still mount the volume (a raw write under a live service corrupts
@@ -275,7 +272,7 @@ function dumpStep(svc: string, d: DumpEntry, host: string): string {
 }
 
 // dump-backup <service> [hosts]
-export async function dumpBackup(svc: string, hosts: string[]) {
+export async function dumpBackup(svc: string, hosts: string[]): Promise<HostsResult> {
   const dumps = dumpEntries(svc);
   if (dumps.length === 0) {
     throw new InventoryError(
@@ -284,14 +281,17 @@ export async function dumpBackup(svc: string, hosts: string[]) {
   }
   const names = hostsFor(svc, hosts);
   if (names.length === 0) throw new InventoryError("no hosts selected");
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const host of names) {
     sshTarget(host);
     const envFile = await resticEnv();
     const script = execSpec(host, dumps.map((d) => dumpStep(svc, d, host)).join("\n"));
-    if ((await runScript(script, envFile)) !== 0) bad = 1;
+    const ok = (await runScript(script, envFile)) === 0;
+    if (!ok) console.error(`FAIL: ${host}`);
+    result.hosts.push({ host, ok });
+    if (!ok) result.ok = false;
   }
-  if (bad) process.exit(1);
+  return result;
 }
 
 export async function envTool(argv: string[]) {

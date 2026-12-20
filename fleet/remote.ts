@@ -41,3 +41,6 @@ export function containerLookup(svc: string, key: string): string {
     ` --filter "label=com.docker.compose.service=$svcs" | head -n1)`
   );
 }
+
+// What a per-host verb returns: each host's verdict, ok only if all are.
+export type HostsResult = { ok: boolean; hosts: { host: string; ok: boolean }[] };

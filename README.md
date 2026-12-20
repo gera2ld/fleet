@@ -75,8 +75,36 @@ the setup and are copied alongside.
 | See what is running         | `fleet status [hosts...]`                                            |
 | Back up, restore            | `fleet dump-backup`, `restic-backup`, `restic-restore`, `pg-restore` |
 | Inspect secrets             | `fleet secret list` / `check` / `show`                               |
+| Web dashboard and HTTP API  | `fleet serve [--listen host:port]`                                   |
 
 Run `fleet --help` for the full list and arguments.
+
+## Dashboard and API
+
+Every command with a JSON result is defined once, in `fleet/commands.ts`: a zod
+input schema, a `run` that returns `{ ok, … }`, and an optional terminal
+renderer. The CLI builds its verbs from that list, and `fleet serve` builds its
+HTTP routes from it, so the two front ends never drift apart.
+
+- On the CLI, a command prints its output as it runs and then renders the
+  result (status as tables, for example). `--json` prints the result as JSON on
+  stdout instead, with the run's output on stderr. A failed result exits 1.
+- `fleet serve` serves a dashboard (Solid + solid-ui, built in memory by Vite at
+  start) and the API. `POST /api/run/<command>` with the input as a JSON body
+  starts a job and returns its id. `GET /api/jobs/<id>/events` streams the
+  job's output over SSE and ends with its result. `GET /api/status` is the
+  status report, refreshed every minute and after each job. `GET /api/commands`
+  lists the commands with their input's JSON Schema. Jobs on the same service
+  never overlap (409), and they live in memory only.
+- There is **no auth**. `--listen` defaults to `127.0.0.1:7070`: bind it
+  somewhere only you can reach, such as a mesh IP that an ACL limits to your own
+  devices.
+- Stream and terminal commands (`exec`, `volume run/download/upload/sqlite-dump`,
+  `volume restic-restore`, `secret edit/show`, `env`, `pg-restore`) stay
+  CLI-only. A served `setup` cannot ask for a sudo password, so it needs
+  passwordless root on each box.
+- For UI work, run `bun x vite` in `web/`: it proxies `/api` to a running
+  `fleet serve`.
 
 ## Quick start
 
@@ -171,16 +199,16 @@ import { define, readSecret, type ServiceHook } from "fleet";
 
 ## Configuration
 
-| Variable                                       | Default                                      | Purpose                    |
-| ---------------------------------------------- | -------------------------------------------- | -------------------------- |
-| `FLEET_ROOT`                                   | nearest `fleet.yaml` from PWD                | setup root                 |
-| `FLEET_TMP_DIR`                                | `<root>/_tmp`                                | rendered previews          |
-| `FLEET_ENV_DIR`                                | `<root>/_envs`                               | encrypted env files        |
-| `FLEET_BACKUP_ENV`                             | `fleet-backup.env.enc`                       | restic credentials         |
-| `FLEET_SECRET_PLUGIN`                          | `<fleet>/secret.sh`                          | secret provider            |
-| `FLEET_VAULT_FILES`                            | `fnox.toml,fnox.local.toml,.fnox.local.toml` | `secret list/check`        |
-| `FLEET_CLI`                                    | `fleet`                                      | how hints name the command |
-| `GW_SUBNET`                                    | `172.16.0.0/16`                              | `setup` (gateway network)  |
+| Variable              | Default                                      | Purpose                    |
+| --------------------- | -------------------------------------------- | -------------------------- |
+| `FLEET_ROOT`          | nearest `fleet.yaml` from PWD                | setup root                 |
+| `FLEET_TMP_DIR`       | `<root>/_tmp`                                | rendered previews          |
+| `FLEET_ENV_DIR`       | `<root>/_envs`                               | encrypted env files        |
+| `FLEET_BACKUP_ENV`    | `fleet-backup.env.enc`                       | restic credentials         |
+| `FLEET_SECRET_PLUGIN` | `<fleet>/secret.sh`                          | secret provider            |
+| `FLEET_VAULT_FILES`   | `fnox.toml,fnox.local.toml,.fnox.local.toml` | `secret list/check`        |
+| `FLEET_CLI`           | `fleet`                                      | how hints name the command |
+| `GW_SUBNET`           | `172.16.0.0/16`                              | `setup` (gateway network)  |
 
 `SCRIPTS` is this checkout and `ROOT` is the setup, resolved independently — the tool can live anywhere.
 

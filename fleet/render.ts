@@ -158,7 +158,12 @@ export async function render(
   }
   for (const name of names) {
     const out = join(TMP_DIR, name, svc);
-    await renderFile(join(serviceDir(svc), "compose.yml.tmpl"), join(out, "compose.yml"), svc, name);
+    await renderFile(
+      join(serviceDir(svc), "compose.yml.tmpl"),
+      join(out, "compose.yml"),
+      svc,
+      name,
+    );
     checkPublishedPorts(svc, name, parseYaml(await Bun.file(join(out, "compose.yml")).text()));
     let rendered = 0;
     for (const f of files) {

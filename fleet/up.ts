@@ -3,9 +3,10 @@
 import { $ } from "bun";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { CLI, ROOT, TMP_DIR, InventoryError, service, sshTarget, volumeFiles } from "./inv";
-import { containerLookup, execSpec, composeRemote, shQuote } from "./remote";
+import { CLI, TMP_DIR, InventoryError, service, sshTarget, volumeFiles } from "./inv";
+import { containerLookup, execSpec, composeRemote, shQuote, type HostsResult } from "./remote";
 import { render } from "./render";
+import { sh, spawn } from "./out";
 
 // Best-effort pull, then stream the rendered compose via stdin and `up -d`
 // (falls back to local images when the registry hiccups). The only volume
@@ -20,13 +21,17 @@ export async function up(
   svc: string,
   hosts: string[],
   opts: { forceRecreate?: boolean; removeOrphans?: boolean } = {},
-) {
+): Promise<HostsResult> {
   const { names, push } = await render(svc, hosts);
   const vols = Object.keys(service(svc).volumes);
-  const verb = ["up -d", opts.forceRecreate && "--force-recreate", opts.removeOrphans && "--remove-orphans"]
+  const verb = [
+    "up -d",
+    opts.forceRecreate && "--force-recreate",
+    opts.removeOrphans && "--remove-orphans",
+  ]
     .filter(Boolean)
     .join(" ");
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const name of names) {
     const target = sshTarget(name);
     console.log(`=== ${name} (${target}) ===`);
@@ -34,8 +39,7 @@ export async function up(
     for (const vol of vols) {
       // Absent volume = setup-volumes never ran; going up would start an empty config.
       const check = `docker volume inspect '${vol}' > /dev/null 2>&1`;
-      const r = await $`${execSpec(name, check)}`.nothrow();
-      if (r.exitCode !== 0) {
+      if ((await sh(execSpec(name, check), { quiet: true })) !== 0) {
         console.error(
           `FAIL: ${name}: volume '${vol}' not found — run '${CLI} setup-volumes ${svc} ${name}' first`,
         );
@@ -43,7 +47,7 @@ export async function up(
       }
     }
     if (!ok) {
-      bad = 1;
+      record(result, name, false);
       continue;
     }
     for (const [vol, targets] of push) {
@@ -55,21 +59,24 @@ export async function up(
       }
     }
     if (!ok) {
-      bad = 1;
+      record(result, name, false);
       continue;
     }
-    const compose = join(TMP_DIR, name, svc, "compose.yml");
-    const pull = await $`${execSpec(name, composeRemote(svc, "pull"))} < ${compose}`.nothrow();
-    if (pull.exitCode !== 0)
-      console.error(`warn: ${name}: pull failed — up falls back to local images`);
-    const up = await $`${execSpec(name, composeRemote(svc, verb))} < ${compose}`.nothrow();
-    if (up.exitCode === 0) console.log(`ok: ${name}`);
-    else {
-      console.error(`FAIL: ${name}`);
-      bad = 1;
-    }
+    const compose = Bun.file(join(TMP_DIR, name, svc, "compose.yml"));
+    const pull = await sh(execSpec(name, composeRemote(svc, "pull")), { stdin: compose });
+    if (pull !== 0) console.error(`warn: ${name}: pull failed — up falls back to local images`);
+    const up = await sh(execSpec(name, composeRemote(svc, verb)), { stdin: compose });
+    record(result, name, up === 0);
   }
-  if (bad) process.exit(1);
+  return result;
+}
+
+// Prints the host's verdict and folds it into the run's result.
+function record(result: HostsResult, name: string, ok: boolean): void {
+  if (ok) console.log(`ok: ${name}`);
+  else console.error(`FAIL: ${name}`);
+  result.hosts.push({ host: name, ok });
+  if (!ok) result.ok = false;
 }
 
 // The volume root plus every directory the tar must create. Non-recursive on
@@ -114,7 +121,16 @@ async function pushVolume(svc: string, vol: string, targets: string[], name: str
     ` && docker run --rm -i -v '${vol}:/t' alpine tar -xf - -C /t` +
     permsStep(svc, vol, targets);
   // COPYFILE_DISABLE keeps macOS tar from injecting ._* AppleDouble files.
-  await $`COPYFILE_DISABLE=1 tar -cf - -C ${stagedir} -- ${targets} | ${execSpec(name, script)}`;
+  const tar = spawn(["tar", "-cf", "-", "-C", stagedir, "--", ...targets], {
+    stdout: "pipe",
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
+  const code = await sh(execSpec(name, script), {
+    stdin: tar.proc.stdout as ReadableStream<Uint8Array>,
+  });
+  const tarCode = await tar.exited;
+  if (tarCode !== 0) throw new InventoryError(`tar of ${stagedir} failed (exit ${tarCode})`);
+  if (code !== 0) throw new InventoryError(`extract into '${vol}' failed (exit ${code})`);
   console.log(`pushed ${targets.length} file(s) to volume '${vol}' on ${name}`);
 }
 
@@ -125,7 +141,7 @@ async function volumeState(name: string, vol: string): Promise<"missing" | "empt
     `if ! docker volume inspect '${vol}' >/dev/null 2>&1; then echo missing\n` +
     `elif [ -z "$(docker run --rm -v '${vol}:/v' alpine ls -A /v 2>/dev/null)" ]; then echo empty\n` +
     `else echo seeded\nfi`;
-  const out = await $`${execSpec(name, script)}`.text();
+  const out = (await $`${execSpec(name, script)}`.quiet()).stdout.toString();
   const state = out.trim().split("\n").pop()?.trim();
   if (state === "missing" || state === "empty" || state === "seeded") return state;
   throw new InventoryError(`${name}: volume '${vol}': unexpected state: '${state ?? ""}'`);
@@ -133,7 +149,7 @@ async function volumeState(name: string, vol: string): Promise<"missing" | "empt
 
 // The rollout path for repo config changes after first boot: containers are left
 // alone, so follow with whatever applies the new config.
-export async function pushVolumes(svc: string, hosts: string[]) {
+export async function pushVolumes(svc: string, hosts: string[]): Promise<HostsResult> {
   const files = volumeFiles(svc);
   if (files.length === 0)
     throw new InventoryError(`${svc} declares no volume files — nothing to push`);
@@ -145,7 +161,7 @@ export async function pushVolumes(svc: string, hosts: string[]) {
     if (list) list.push(f.target);
     else byVol.set(f.vol, [f.target]);
   }
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const name of names) {
     const target = sshTarget(name);
     console.log(`=== ${name} (${target}) ===`);
@@ -158,33 +174,25 @@ export async function pushVolumes(svc: string, hosts: string[]) {
         ok = false;
       }
     }
-    if (ok) console.log(`ok: ${name}`);
-    else {
-      console.error(`FAIL: ${name}`);
-      bad = 1;
-    }
+    record(result, name, ok);
   }
-  if (bad) process.exit(1);
+  return result;
 }
 
 // Bounce the running containers in place (no re-pull, no recreate —
 // `up --force-recreate` is the path when the config or image changed).
 // Renders first so a broken template fails before anything is touched.
-export async function restart(svc: string, hosts: string[]) {
+export async function restart(svc: string, hosts: string[]): Promise<HostsResult> {
   const { names } = await render(svc, hosts);
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const name of names) {
     const target = sshTarget(name);
     console.log(`=== ${name} (${target}) ===`);
-    const compose = join(TMP_DIR, name, svc, "compose.yml");
-    const r = await $`${execSpec(name, composeRemote(svc, "restart"))} < ${compose}`.nothrow();
-    if (r.exitCode === 0) console.log(`ok: ${name}`);
-    else {
-      console.error(`FAIL: ${name}`);
-      bad = 1;
-    }
+    const compose = Bun.file(join(TMP_DIR, name, svc, "compose.yml"));
+    const r = await sh(execSpec(name, composeRemote(svc, "restart")), { stdin: compose });
+    record(result, name, r === 0);
   }
-  if (bad) process.exit(1);
+  return result;
 }
 
 // Stop and remove the deployment (networks and volumes stay).
@@ -192,27 +200,24 @@ export async function down(
   svc: string,
   hosts: string[],
   opts: { removeOrphans?: boolean } = {},
-) {
+): Promise<HostsResult> {
   const { names } = await render(svc, hosts, { teardown: true });
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const name of names) {
     const target = sshTarget(name);
     console.log(`=== ${name} (${target}) ===`);
-    const compose = join(TMP_DIR, name, svc, "compose.yml");
-    const r = await $`${execSpec(name, composeRemote(svc, opts.removeOrphans ? "down --remove-orphans" : "down"))} < ${compose}`.nothrow();
-    if (r.exitCode === 0) console.log(`ok: ${name}`);
-    else {
-      console.error(`FAIL: ${name}`);
-      bad = 1;
-    }
+    const compose = Bun.file(join(TMP_DIR, name, svc, "compose.yml"));
+    const verb = opts.removeOrphans ? "down --remove-orphans" : "down";
+    const r = await sh(execSpec(name, composeRemote(svc, verb)), { stdin: compose });
+    record(result, name, r === 0);
   }
-  if (bad) process.exit(1);
+  return result;
 }
 
 // Creates missing volumes and seeds missing/empty ones with their declared
 // files; a volume that already holds data is left alone, so this is safe to
 // re-run. First boot is therefore `setup-volumes` + `up`.
-export async function setupVolumes(svc: string, hosts: string[]) {
+export async function setupVolumes(svc: string, hosts: string[]): Promise<HostsResult> {
   const vols = Object.keys(service(svc).volumes);
   if (vols.length === 0) throw new InventoryError(`${svc} declares no volumes`);
   const { names } = await render(svc, hosts);
@@ -222,7 +227,7 @@ export async function setupVolumes(svc: string, hosts: string[]) {
     if (list) list.push(f.target);
     else byVol.set(f.vol, [f.target]);
   }
-  let bad = 0;
+  const result: HostsResult = { ok: true, hosts: [] };
   for (const name of names) {
     console.log(`=== ${name} (${sshTarget(name)}) ===`);
     let ok = true;
@@ -235,7 +240,8 @@ export async function setupVolumes(svc: string, hosts: string[]) {
         }
         const targets = byVol.get(vol) ?? [];
         if (targets.length === 0) {
-          await $`${execSpec(name, `docker volume create '${vol}' > /dev/null`)}`;
+          const r = await sh(execSpec(name, `docker volume create '${vol}' > /dev/null`));
+          if (r !== 0) throw new InventoryError(`docker volume create failed (exit ${r})`);
           console.log(`created volume '${vol}' on ${name} (no files declared)`);
         } else {
           await pushVolume(svc, vol, targets, name);
@@ -245,13 +251,9 @@ export async function setupVolumes(svc: string, hosts: string[]) {
         ok = false;
       }
     }
-    if (ok) console.log(`ok: ${name}`);
-    else {
-      console.error(`FAIL: ${name}`);
-      bad = 1;
-    }
+    record(result, name, ok);
   }
-  if (bad) process.exit(1);
+  return result;
 }
 
 // Resolved by compose LABELS, so no compose file is needed and stdin stays free

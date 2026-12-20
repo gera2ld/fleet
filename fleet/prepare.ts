@@ -7,6 +7,7 @@ import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { CLI, envFor, InventoryError, loadMapping, SECRET_PLUGIN, serviceDir } from "./inv";
+import { spawn } from "./out";
 
 // `secret` names a vault entry, `env` a manifest env key — exactly one of them.
 // Env-sourced rows exist because some inputs are configuration, not secrets.
@@ -46,9 +47,9 @@ export function define(rows: Row[], kinds?: Record<string, Kind>): Table {
 // through `$`, which tees a child's stdout as it goes — that would print the
 // secret.
 export async function readSecret(name: string): Promise<string> {
-  const proc = Bun.spawn(["sh", SECRET_PLUGIN, name], { stdout: "pipe", stderr: "inherit" });
-  const value = await new Response(proc.stdout).text();
-  if ((await proc.exited) !== 0)
+  const { proc, exited } = spawn(["sh", SECRET_PLUGIN, name], { stdout: "pipe" });
+  const value = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
+  if ((await exited) !== 0)
     throw new InventoryError(`secret '${name}' is not readable (see above)`);
   return value;
 }
@@ -217,14 +218,9 @@ export async function dockerValidate(opts: {
   const envFile = `${Object.entries(opts.env)
     .map(([k, v]) => `${k}=${v}`)
     .join("\n")}\n`;
-  let proc: ReturnType<typeof Bun.spawn>;
+  let exited: Promise<number>;
   try {
-    proc = Bun.spawn({
-      cmd: args,
-      stdin: new Blob([envFile]),
-      stdout: "ignore",
-      stderr: "inherit",
-    });
+    exited = spawn(args, { stdin: new Blob([envFile]), stdout: "ignore" }).exited;
   } catch (e) {
     // Render is otherwise pure; it must not hard-require a daemon.
     console.warn(
@@ -232,7 +228,7 @@ export async function dockerValidate(opts: {
     );
     return;
   }
-  const code = await proc.exited;
+  const code = await exited;
   if (code !== 0) {
     fail(`validation failed (exit ${code}): ${opts.image} ${opts.cmd.join(" ")}`);
   }

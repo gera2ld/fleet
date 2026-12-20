@@ -178,9 +178,9 @@ unit in `host/host.yaml`, in declaration order, as root.
 units:
   ufw:
     script: ufw.sh.tmpl # host/-relative; `.tmpl` is gomplate-rendered per host
-    servers: [box1]     # OPTIONAL scope; explicit hosts narrow it, never widen
-env:                    # precedence: fleet default < fleet <host>
-  default: { KEY: v }   #           < host.yaml default < host.yaml <host>
+    servers: [box1] # OPTIONAL scope; explicit hosts narrow it, never widen
+env: # precedence: fleet default < fleet <host>
+  default: { KEY: v } #           < host.yaml default < host.yaml <host>
 ```
 
 - A unit states a state, not a sequence. The preamble defines `fleet_fix`;
@@ -239,6 +239,11 @@ env:                    # precedence: fleet default < fleet <host>
   service's own scope for a service verb. Service verbs take the service first.
 - `exec`, `volume run` and `env` hand their tail to another command after `--`.
 - After `push-volumes`, follow with `up --force-recreate`. `restart` is the plain bounce.
+- `--json` on any registry command prints its result as JSON on stdout. A new
+  command with a JSON result goes in `fleet/commands.ts`, where both the CLI and
+  `fleet serve` pick it up. Inside a command, use `console.*` and
+  `spawn`/`sh` from `fleet/out.ts`, never `process.exit` or inherited stdio:
+  a served job routes that output to its log, and an exit would kill the server.
 - Bundle `onbox/cli.ts` with `bun build --target=bun` into a single file for the
   service volume; the shared helpers live in `shared/`. Scripts that still run
   from source get a `bun install` + `exec` wrapper in the service (its own

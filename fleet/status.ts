@@ -1,15 +1,14 @@
 // Fleet-wide deployment status: manifest services against their declared scope,
 // then unmanaged projects, then per-host disk usage and pending reboots. A
-// running container whose registry tag has moved gets `NEW`.
+// running container whose registry tag has moved gets `NEW`. collectStatus
+// returns the report as data; printStatus is the terminal's rendering of it
+// (the dashboard renders the same JSON its own way).
 import { $ } from "bun";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { TMP_DIR, allHosts, serviceNames, hostsFor } from "./inv";
 import { execSpec } from "./remote";
 
-// Cells: up / partial / stopped (health suffix), absent (in scope but missing),
-// off-scope (deployed outside the declared scope), `?` (host unreachable), `.`
-// (out of scope, not there).
 type Box = {
   project: string;
   service: string; // compose service label; "" for a container with none
@@ -20,30 +19,77 @@ type Box = {
   outdated: boolean;
 };
 
-type Disk = { mount: string; pct: string; used: number; avail: number }; // 1K blocks
-
-// A cell that contradicts the manifest gets WARN; `.` is correctly absent.
-const WARN = "WARN";
-
-// Bun.color returns "" when stdout can't do ANSI, so paint degrades to plain.
-const paint = (css: string, s: string) => {
-  const open = Bun.color(css, "ansi") ?? "";
-  return open ? `${open}${s}\x1b[0m` : s;
+export type Container = {
+  service: string;
+  state: string;
+  healthy: boolean;
+  outdated: boolean;
+  ref: string;
 };
+
+// One service on one host. state: up / partial / stopped by its containers,
+// none when it has no container there, unreachable when the host did not
+// answer. warn: the cell contradicts the manifest — anything but in scope and
+// fully up, or out of scope and absent.
+export type Cell = {
+  state: "unreachable" | "none" | "up" | "partial" | "stopped";
+  inScope: boolean;
+  healthy: boolean; // up, and every running container reports healthy
+  outdated: boolean; // a running container's image is behind its registry tag
+  orphans: number; // containers whose compose service left the rendered file
+  warn: boolean;
+  containers: Container[];
+};
+
+export type Disk = { pct: number; used: number; avail: number }; // 1K blocks
+export type ProjectCount = { up: number; all: number; outdated: number };
+
+export type StatusReport = {
+  ok: boolean; // false when a host is unreachable
+  at: string;
+  hosts: string[];
+  unreachable: string[];
+  services: { name: string; scope: string[]; cells: Record<string, Cell> }[];
+  // null: the host has no such mount (or did not answer — see unreachable).
+  disks: { mount: string; cells: Record<string, Disk | null> }[];
+  reboots: { host: string; packages: string[] }[];
+  unmanaged: { project: string; cells: Record<string, ProjectCount | null> }[];
+};
+
+const container = (b: Box): Container => ({
+  service: b.service,
+  state: b.state,
+  healthy: b.healthy,
+  outdated: b.outdated,
+  ref: b.ref,
+});
 
 // Orphans are counted apart: they are not part of the deployment, so they must
 // neither make a half-dead service look up nor hide that it is missing.
-function statusCell(boxes: Box[], inScope: boolean, orphans = 0): string {
-  const tag = orphans > 0 ? ` ${paint("red", `${orphans} orphan${orphans > 1 ? "s" : ""}`)}` : "";
-  if (boxes.length === 0) return inScope ? `${paint("red", WARN)} absent${tag}` : `.${tag}`;
+function cellFor(boxes: Box[], inScope: boolean, orphans: Box[]): Cell {
+  const containers = [...boxes, ...orphans].map(container);
+  if (boxes.length === 0) {
+    return {
+      state: "none",
+      inScope,
+      healthy: false,
+      outdated: false,
+      orphans: orphans.length,
+      warn: inScope || orphans.length > 0,
+      containers,
+    };
+  }
   const up = boxes.filter((b) => b.state === "running");
   const state = up.length === 0 ? "stopped" : up.length < boxes.length ? "partial" : "up";
-  const flags: string[] = [];
-  if (state === "up" && up.every((b) => b.healthy)) flags.push(paint("green", "healthy"));
-  if (up.some((b) => b.outdated)) flags.push(paint("yellow", "NEW"));
-  if (!inScope) flags.push("off-scope");
-  const cell = flags.length ? `${state} ${flags.join(" ")}` : state;
-  return inScope && state === "up" && !orphans ? cell : `${paint("red", WARN)} ${cell}${tag}`;
+  return {
+    state,
+    inScope,
+    healthy: state === "up" && up.every((b) => b.healthy),
+    outdated: up.some((b) => b.outdated),
+    orphans: orphans.length,
+    warn: !(inScope && state === "up" && orphans.length === 0),
+    containers,
+  };
 }
 
 // The services a host's rendered compose declares, or null when there is no
@@ -58,21 +104,6 @@ async function declaredServices(host: string, svc: string): Promise<Set<string> 
   } catch {
     return null;
   }
-}
-
-// "62% (30GB/48GB)" — used/total, red at >=90% full, yellow at >=80%.
-function diskCell(d: Disk): string {
-  const fmt = (blocks: number) => {
-    const gb = blocks / 1024 / 1024;
-    if (gb >= 10) return `${gb.toFixed(0)}GB`;
-    if (gb >= 1) return `${gb.toFixed(1)}GB`;
-    return `${(blocks / 1024).toFixed(0)}MB`;
-  };
-  const cell = `${d.pct} (${fmt(d.used)}/${fmt(d.used + d.avail)})`;
-  const n = parseInt(d.pct, 10);
-  if (Number.isFinite(n) && n >= 90) return paint("red", cell);
-  if (Number.isFinite(n) && n >= 80) return paint("yellow", cell);
-  return cell;
 }
 
 // Plain HTTPS with anonymous tokens, deliberately not the docker CLI, which
@@ -159,8 +190,8 @@ export async function registryDigests(ref: string): Promise<Set<string> | null> 
   return digests;
 }
 
-export async function status(hosts: string[]) {
-  // Progress goes to stderr (stdout stays a clean table paste target).
+// progress: one line per phase, for the person waiting (stderr on the CLI).
+export async function collectStatus(hosts: string[]): Promise<StatusReport> {
   const dbg = !!process.env.FLEET_DEBUG_STATUS;
   const t0 = performance.now();
   const progress = (s: string) =>
@@ -195,26 +226,31 @@ export async function status(hosts: string[]) {
     `; if [ -e /run/reboot-required ]; then printf 'R|%s\\n' "$(tr '\\n' ',' < /run/reboot-required.pkgs 2>/dev/null)"; fi`;
   const found = new Map<string, Box[] | null>(); // host -> containers; null = unreachable
   const localDigest = new Map<string, Map<string, Set<string>>>(); // host -> image id -> digests
-  const disks = new Map<string, Disk[]>(); // host -> filesystems, in df order
+  const disks = new Map<string, (Disk & { mount: string })[]>(); // host -> filesystems, df order
   const reboots = new Map<string, string[]>(); // host -> packages asking for a reboot
   const tSsh = performance.now();
   progress(`checking ${names.length} hosts...`);
   await Promise.all(
     names.map(async (name) => {
       const t = performance.now();
-      // .text() captures silently (plain $ tees the remote output to the tty).
+      // .quiet(): plain $ tees the remote output to the tty.
       try {
-        const out = await $`${execSpec(name, spec)}`.text();
+        const out = (await $`${execSpec(name, spec)}`.quiet()).stdout.toString();
         verbose(`ssh ${name}: ${secs(performance.now() - t)}s`);
         const digests = new Map<string, Set<string>>();
         const boxes: Box[] = [];
-        const hostDisks: Disk[] = [];
+        const hostDisks: (Disk & { mount: string })[] = [];
         for (const line of out.split("\n").filter(Boolean)) {
           const f = line.split("|");
           if (f[0] === "R") {
             reboots.set(name, [...new Set(f[1] ? f[1].split(",").filter(Boolean) : [])]);
           } else if (f[0] === "F" && f.length === 5) {
-            hostDisks.push({ mount: f[1]!, pct: f[2]!, used: Number(f[3]!), avail: Number(f[4]!) });
+            hostDisks.push({
+              mount: f[1]!,
+              pct: parseInt(f[2]!, 10),
+              used: Number(f[3]!),
+              avail: Number(f[4]!),
+            });
           } else if (f[0] === "D" && f.length === 3) {
             // Repo@digest list, where the registry set holds bare digests; empty
             // for a locally built image (nothing to compare, so it never flags).
@@ -296,104 +332,190 @@ export async function status(hosts: string[]) {
     }
   }
 
-  // console.table renders the keys as the row-index column.
-  const table: Record<string, Record<string, string>> = {};
+  const unreachableCell: Cell = {
+    state: "unreachable",
+    inScope: false,
+    healthy: false,
+    outdated: false,
+    orphans: 0,
+    warn: true,
+    containers: [],
+  };
+  const services: StatusReport["services"] = [];
   for (const svc of svcs) {
-    const scope = new Set(hostsFor(svc, []));
-    const row: Record<string, string> = {};
+    const scopeList = hostsFor(svc, []);
+    const scope = new Set(scopeList);
+    const cells: Record<string, Cell> = {};
     for (const h of names) {
       const boxes = found.get(h);
       if (!boxes) {
-        row[h] = `${paint("red", WARN)} ?`;
+        cells[h] = { ...unreachableCell, inScope: scope.has(h) };
         continue;
       }
       const mine = boxes.filter((b) => b.project === svc);
       const declared = scope.has(h) ? await declaredServices(h, svc) : null;
       const orphans = declared ? mine.filter((b) => b.service && !declared.has(b.service)) : [];
-      row[h] = statusCell(
+      cells[h] = cellFor(
         mine.filter((b) => !orphans.includes(b)),
         scope.has(h),
-        orphans.length,
+        orphans,
       );
     }
-    table[svc] = row;
+    services.push({ name: svc, scope: scopeList, cells });
   }
-  console.table(table);
 
-  // One row per mount seen on any host; a host without that mount gets `.`,
-  // an unreachable one `?`.
+  // One row per mount seen on any host.
   const mounts = [...new Set(names.flatMap((h) => (disks.get(h) ?? []).map((d) => d.mount)))];
-  if (mounts.length > 0) {
-    const disk: Record<string, Record<string, string>> = {};
-    for (const m of mounts) {
-      const row: Record<string, string> = {};
-      for (const h of names) {
-        if (found.get(h) === null) {
-          row[h] = `${paint("red", WARN)} ?`;
-          continue;
-        }
-        const d = disks.get(h)?.find((x) => x.mount === m);
-        row[h] = d ? diskCell(d) : ".";
-      }
-      disk[m] = row;
-    }
-    console.log(`\ndisk:`);
-    console.table(disk);
-  }
-
-  // A box with /run/reboot-required: the packages that asked for it, or plain
-  // "yes" when no .pkgs was written. A line rather than a table — package names
-  // are long, and the list only grows between reboots. Advisory: like a stopped
-  // container, it does not change the exit code the way an unreachable host does.
-  if (reboots.size > 0) {
-    console.log(`\n${paint("yellow", "reboot needed:")}`);
-    const width = Math.max(...[...reboots.keys()].map((h) => h.length));
+  const diskRows: StatusReport["disks"] = mounts.map((m) => {
+    const cells: Record<string, Disk | null> = {};
     for (const h of names) {
-      const pkgs = reboots.get(h);
-      if (!pkgs) continue;
-      const head = pkgs.slice(0, 4).join(", ");
-      const shown = pkgs.length > 4 ? `${head} (+${pkgs.length - 4} more)` : head;
-      console.log(`  ${h.padEnd(width)}  ${shown || "yes"}`);
+      const d = disks.get(h)?.find((x) => x.mount === m);
+      cells[h] = d ? { pct: d.pct, used: d.used, avail: d.avail } : null;
     }
-  }
+    return { mount: m, cells };
+  });
 
-  // Projects running somewhere with no service.yaml (old-format stacks): same
-  // host columns; cells: up / partial counts / `.`.
-  const unknown = new Map<string, Map<string, { up: number; all: number; new: number }>>();
+  // Projects running somewhere with no service.yaml (old-format stacks).
+  const unknown = new Map<string, Map<string, ProjectCount>>();
   for (const name of names) {
     for (const b of found.get(name) ?? []) {
       if (svcs.includes(b.project)) continue;
-      const per = unknown.get(b.project) ?? new Map();
-      const c = per.get(name) ?? { up: 0, all: 0, new: 0 };
+      const per = unknown.get(b.project) ?? new Map<string, ProjectCount>();
+      const c = per.get(name) ?? { up: 0, all: 0, outdated: 0 };
       c.all += 1;
       if (b.state === "running") {
         c.up += 1;
-        if (b.outdated) c.new += 1;
+        if (b.outdated) c.outdated += 1;
       }
       per.set(name, c);
       unknown.set(b.project, per);
     }
   }
-  if (unknown.size > 0) {
-    const unmanaged: Record<string, Record<string, string>> = {};
-    for (const [proj, per] of [...unknown].sort()) {
-      const row: Record<string, string> = {};
-      for (const h of names) {
-        const c = per.get(h);
-        if (!c) row[h] = ".";
-        else {
-          const base = c.up === c.all ? "up" : c.up === 0 ? "stopped" : `${c.up}/${c.all}`;
-          row[h] = c.new > 0 ? `${base} ${paint("yellow", "NEW")}` : base;
-        }
-      }
-      unmanaged[proj] = row;
-    }
-    console.log(`\nunmanaged (no service.yaml):`);
-    console.table(unmanaged);
-  }
+  const unmanaged: StatusReport["unmanaged"] = [...unknown]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([project, per]) => ({
+      project,
+      cells: Object.fromEntries(names.map((h) => [h, per.get(h) ?? null])),
+    }));
+
   const unreachable = names.filter((n) => found.get(n) === null);
-  if (unreachable.length > 0) {
-    console.error(`\n${paint("red", `unreachable: ${unreachable.join(", ")}`)}`);
-    process.exit(1);
+  return {
+    ok: unreachable.length === 0,
+    at: new Date().toISOString(),
+    hosts: names,
+    unreachable,
+    services,
+    disks: diskRows,
+    reboots: names.flatMap((h) => {
+      const packages = reboots.get(h);
+      return packages ? [{ host: h, packages }] : [];
+    }),
+    unmanaged,
+  };
+}
+
+// --- terminal rendering ---
+
+// A cell that contradicts the manifest gets WARN; `.` is correctly absent.
+const WARN = "WARN";
+
+// Bun.color returns "" when stdout can't do ANSI, so paint degrades to plain.
+const paint = (css: string, s: string) => {
+  const open = Bun.color(css, "ansi") ?? "";
+  return open ? `${open}${s}\x1b[0m` : s;
+};
+
+function statusCell(c: Cell): string {
+  if (c.state === "unreachable") return `${paint("red", WARN)} ?`;
+  const tag =
+    c.orphans > 0 ? ` ${paint("red", `${c.orphans} orphan${c.orphans > 1 ? "s" : ""}`)}` : "";
+  if (c.state === "none") return c.inScope ? `${paint("red", WARN)} absent${tag}` : `.${tag}`;
+  const flags: string[] = [];
+  if (c.healthy) flags.push(paint("green", "healthy"));
+  if (c.outdated) flags.push(paint("yellow", "NEW"));
+  if (!c.inScope) flags.push("off-scope");
+  const cell = flags.length ? `${c.state} ${flags.join(" ")}` : c.state;
+  return c.warn ? `${paint("red", WARN)} ${cell}${tag}` : cell;
+}
+
+// "62% (30GB/48GB)" — used/total, red at >=90% full, yellow at >=80%.
+function diskCell(d: Disk): string {
+  const fmt = (blocks: number) => {
+    const gb = blocks / 1024 / 1024;
+    if (gb >= 10) return `${gb.toFixed(0)}GB`;
+    if (gb >= 1) return `${gb.toFixed(1)}GB`;
+    return `${(blocks / 1024).toFixed(0)}MB`;
+  };
+  const cell = `${d.pct}% (${fmt(d.used)}/${fmt(d.used + d.avail)})`;
+  if (d.pct >= 90) return paint("red", cell);
+  if (d.pct >= 80) return paint("yellow", cell);
+  return cell;
+}
+
+export function printStatus(r: StatusReport): void {
+  const down = new Set(r.unreachable);
+  // console.table renders the keys as the row-index column.
+  console.table(
+    Object.fromEntries(
+      r.services.map((s) => [
+        s.name,
+        Object.fromEntries(r.hosts.map((h) => [h, statusCell(s.cells[h]!)])),
+      ]),
+    ),
+  );
+
+  // A host without that mount gets `.`, an unreachable one `?`.
+  if (r.disks.length > 0) {
+    console.log(`\ndisk:`);
+    console.table(
+      Object.fromEntries(
+        r.disks.map((d) => [
+          d.mount,
+          Object.fromEntries(
+            r.hosts.map((h) => {
+              const c = d.cells[h];
+              return [h, down.has(h) ? `${paint("red", WARN)} ?` : c ? diskCell(c) : "."];
+            }),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  // The packages that asked for a reboot, or plain "yes" when no .pkgs was
+  // written. A line rather than a table — package names are long, and the list
+  // only grows between reboots. Advisory: like a stopped container, it does not
+  // change the exit code the way an unreachable host does.
+  if (r.reboots.length > 0) {
+    console.log(`\n${paint("yellow", "reboot needed:")}`);
+    const width = Math.max(...r.reboots.map((x) => x.host.length));
+    for (const { host, packages } of r.reboots) {
+      const head = packages.slice(0, 4).join(", ");
+      const shown = packages.length > 4 ? `${head} (+${packages.length - 4} more)` : head;
+      console.log(`  ${host.padEnd(width)}  ${shown || "yes"}`);
+    }
+  }
+
+  // Same host columns; cells: up / partial counts / `.`.
+  if (r.unmanaged.length > 0) {
+    console.log(`\nunmanaged (no service.yaml):`);
+    console.table(
+      Object.fromEntries(
+        r.unmanaged.map((u) => [
+          u.project,
+          Object.fromEntries(
+            r.hosts.map((h) => {
+              const c = u.cells[h];
+              if (!c) return [h, "."];
+              const base = c.up === c.all ? "up" : c.up === 0 ? "stopped" : `${c.up}/${c.all}`;
+              return [h, c.outdated > 0 ? `${base} ${paint("yellow", "NEW")}` : base];
+            }),
+          ),
+        ]),
+      ),
+    );
+  }
+  if (r.unreachable.length > 0) {
+    console.error(`\n${paint("red", `unreachable: ${r.unreachable.join(", ")}`)}`);
   }
 }

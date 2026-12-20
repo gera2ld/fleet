@@ -83,7 +83,7 @@ function prepareNames(path: string): string[] {
   return names;
 }
 
-type Row = {
+export type SecretRow = {
   secret: string;
   missing: boolean;
   unused: boolean;
@@ -91,7 +91,7 @@ type Row = {
   tags: string;
 };
 
-function report(): { rows: Row[]; vault: number } {
+function report(): { rows: SecretRow[]; vault: number } {
   const vault = new Set(vaultNames());
   const uses = new Map<string, Use>();
   const use = (name: string, svc: string, perHost: boolean) => {
@@ -138,30 +138,29 @@ function report(): { rows: Row[]; vault: number } {
   return { rows, vault: vault.size };
 }
 
-function print(rows: Row[]): void {
-  rows.sort((a, b) => Number(b.missing) - Number(a.missing) || a.secret.localeCompare(b.secret));
-  console.table(rows.map(({ secret, projects, tags }) => ({ secret, projects, tags })));
+// Missing first, then by name.
+const order = (a: SecretRow, b: SecretRow) =>
+  Number(b.missing) - Number(a.missing) || a.secret.localeCompare(b.secret);
+
+export type SecretReport = { ok: boolean; vault: number; rows: SecretRow[] };
+
+export function printSecrets(r: SecretReport): void {
+  if (r.rows.length === 0) return;
+  console.table(r.rows.map(({ secret, projects, tags }) => ({ secret, projects, tags })));
 }
 
 // Every entry, referenced or not.
-export async function secretList(): Promise<void> {
+export async function secretList(): Promise<SecretReport> {
   const { rows, vault } = report();
-  if (rows.length === 0) {
-    console.log(`no secrets in the vault (${vault} entries)`);
-    return;
-  }
-  print(rows);
+  if (rows.length === 0) console.log(`no secrets in the vault (${vault} entries)`);
+  return { ok: true, vault, rows: rows.sort(order) };
 }
 
-// Only the drift, and a non-zero exit so it can gate a deploy or CI: "unused"
-// is as much a decision to make as "missing".
-export async function secretCheck(): Promise<void> {
+// Only the drift, and a failure when there is any, so it can gate a deploy or
+// CI: "unused" is as much a decision to make as "missing".
+export async function secretCheck(): Promise<SecretReport> {
   const { rows, vault } = report();
-  const drift = rows.filter((r) => r.missing || r.unused);
-  if (drift.length === 0) {
-    console.log(`no drift: all ${vault} vault secret(s) are referenced`);
-    return;
-  }
-  print(drift);
-  process.exitCode = 1;
+  const drift = rows.filter((r) => r.missing || r.unused).sort(order);
+  if (drift.length === 0) console.log(`no drift: all ${vault} vault secret(s) are referenced`);
+  return { ok: drift.length === 0, vault, rows: drift };
 }

@@ -11,15 +11,32 @@
     ".": "./mod.ts",
     "./onbox/*": "./onbox/*.ts"
   },
+  "scripts": {
+    "check": "tsc --noEmit && tsc --noEmit -p web && oxlint && oxfmt --check"
+  },
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@solidjs/web": "^2.0.5",
+    "@tailwindcss/vite": "^4.3.5",
+    "@ui-sdk/core": "^0.1.0-beta.25",
+    "@ui-sdk/solid": "^0.1.0-beta.25",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "commander": "^15.0.0",
     "smol-toml": "^1.9.1",
+    "solid-js": "^2.0.5",
+    "tailwind-merge": "^3.7.3",
+    "tailwindcss": "^4.3.5",
+    "tw-animate-css": "^1.5.0",
+    "vite": "^8.4.4",
     "yaml": "^2.9.1",
     "zod": "^4.6.4"
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
-    "oxfmt": "^0.70.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
     "typescript": "^7"
   }
 }

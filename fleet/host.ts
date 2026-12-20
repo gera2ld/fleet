@@ -33,6 +33,7 @@ import {
   sshTarget,
 } from "./inv";
 import { execSpec, shQuote } from "./remote";
+import { canPrompt, sh } from "./out";
 
 const HOST_DIR = join(ROOT, "host");
 const HOST_FILE = join(HOST_DIR, "host.yaml");
@@ -97,7 +98,9 @@ function hostFile(): HostFile {
   }
   for (const k of Object.keys(data.env)) {
     if (k !== "default" && !(k in known)) {
-      throw new InventoryError(`host/host.yaml: env block for '${k}' matches no server in inventory`);
+      throw new InventoryError(
+        `host/host.yaml: env block for '${k}' matches no server in inventory`,
+      );
     }
   }
   return data;
@@ -196,19 +199,17 @@ const PROBE = `if [ "$(id -u)" = 0 ] || sudo -n /bin/sh -c true 2>/dev/null; the
 const VALIDATE = `sudo -k -S -p '' -v 2>/dev/null`;
 
 async function remote(host: string, cmd: string, stdin: string, quiet = false): Promise<number> {
-  const proc = Bun.spawn(execSpec(host, `sh -c ${shQuote(cmd)}`), {
+  return await sh(execSpec(host, `sh -c ${shQuote(cmd)}`), {
     stdin: new TextEncoder().encode(stdin),
-    stdout: quiet ? "ignore" : "inherit",
-    stderr: quiet ? "ignore" : "inherit",
+    quiet,
   });
-  return await proc.exited;
 }
 
 // One line from the terminal with echo off. Refuses without a terminal: a
-// cron run must have passwordless root, not hang.
+// cron run or a served job must have passwordless root, not hang.
 async function askPassword(prompt: string): Promise<string> {
-  if (!process.stdin.isTTY) {
-    throw new InventoryError("setup: sudo wants a password and stdin is not a terminal");
+  if (!canPrompt()) {
+    throw new InventoryError("setup: sudo wants a password and this run has no terminal");
   }
   const restore = () => Bun.spawnSync(["stty", "echo"], { stdin: "inherit" });
   const onInt = () => {
@@ -267,8 +268,11 @@ async function runUnit(host: string, script: string, root: boolean): Promise<num
 }
 
 export type SetupOpts = { only?: string; check?: boolean; renderOnly?: boolean };
+// outcome: changed in an applying run, drift in a --check run.
+export type SetupRun = { host: string; unit: string; outcome: "ok" | "changed" | "drift" | "fail" };
+export type SetupResult = { ok: boolean; check: boolean; rendered: string[]; runs: SetupRun[] };
 
-export async function setup(explicit: string[], opts: SetupOpts = {}) {
+export async function setup(explicit: string[], opts: SetupOpts = {}): Promise<SetupResult> {
   const hosts = allHosts(explicit);
   if (hosts.length === 0) throw new InventoryError("no hosts selected");
   for (const h of hosts) sshTarget(h); // unknown servers fail before any box is touched
@@ -307,11 +311,13 @@ export async function setup(explicit: string[], opts: SetupOpts = {}) {
     }
   }
   if (plan.length === 0) throw new InventoryError("setup: no unit is in scope for these hosts");
+  const rendered = plan.map((p) => `_tmp/${p.host}/_host/${p.unit}.sh`);
   if (opts.renderOnly) {
-    for (const p of plan) console.log(`rendered _tmp/${p.host}/_host/${p.unit}.sh`);
-    return;
+    for (const r of rendered) console.log(`rendered ${r}`);
+    return { ok: true, check, rendered, runs: [] };
   }
 
+  const runs: SetupRun[] = [];
   let failed = 0;
   let changed = 0;
   let current = "";
@@ -321,17 +327,23 @@ export async function setup(explicit: string[], opts: SetupOpts = {}) {
       console.log(`=== ${p.host} (${sshTarget(p.host)}) ===`);
     }
     const rc = await runUnit(p.host, p.script, p.root);
-    if (rc === 0) console.log(`ok: ${p.unit}`);
-    else if (rc === CHANGED) {
+    let outcome: SetupRun["outcome"];
+    if (rc === 0) {
+      outcome = "ok";
+      console.log(`ok: ${p.unit}`);
+    } else if (rc === CHANGED) {
       changed++;
+      outcome = check ? "drift" : "changed";
       console.log(check ? `DRIFT: ${p.unit}` : `changed: ${p.unit}`);
     } else {
       failed++;
+      outcome = "fail";
       console.error(`FAIL: ${p.unit} on ${p.host} (exit ${rc})`);
     }
+    runs.push({ host: p.host, unit: p.unit, outcome });
   }
   const verb = check ? "drifted" : "changed";
   console.log(`${plan.length} unit run(s): ${changed} ${verb}, ${failed} failed`);
-  // --check is a gate: drift is a non-zero exit, like `secret check`.
-  if (failed || (check && changed)) process.exit(1);
+  // --check is a gate: drift is a failure, like `secret check`.
+  return { ok: !(failed || (check && changed)), check, rendered, runs };
 }

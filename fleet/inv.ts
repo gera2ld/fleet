@@ -311,7 +311,12 @@ export function envFor(svc: string, host?: string): Record<string, string> {
   const shared = inventory().env;
   return layerEnv(
     `${svc}/service.yaml`,
-    [shared["default"], host ? shared[host] : undefined, data.env["default"], host ? data.env[host] : undefined],
+    [
+      shared["default"],
+      host ? shared[host] : undefined,
+      data.env["default"],
+      host ? data.env[host] : undefined,
+    ],
     generatedEnv(svc),
     host,
   );
