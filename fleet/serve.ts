@@ -330,8 +330,17 @@ export async function serve(listen: string): Promise<void> {
       fetch(req) {
         const path = new URL(req.url).pathname;
         if (path.startsWith("/api/")) return Response.json({ error: "not found" }, { status: 404 });
-        const asset = assets.get(path) ?? assets.get("/index.html")!;
-        return new Response(asset, { headers: { "content-type": asset.type } });
+        // Vite puts content-hashed files under /assets/, so they never change;
+        // everything else keeps its name across builds and must be revalidated
+        // ("Webmanifest and PWA", Notes). A missing hashed file is a 404, not
+        // the page.
+        const hashed = path.startsWith("/assets/");
+        const asset = assets.get(path) ?? (hashed ? undefined : assets.get("/index.html")!);
+        if (!asset) return new Response("not found", { status: 404 });
+        const cache = hashed ? "public, max-age=31536000, immutable" : "no-cache";
+        return new Response(asset, {
+          headers: { "content-type": asset.type, "cache-control": cache },
+        });
       },
     });
   } catch (e) {

@@ -2,39 +2,13 @@
 import { Show } from "solid-js";
 import { cn } from "~/lib/utils";
 import { ago, now, refresher } from "./api";
+import logoUrl from "./logo.svg";
 
 // Three containers stacked like a fleet in formation, on a rounded tile.
+// The logo is a file, src/logo.svg, so the favicon is the same drawing. It and
+// the PWA icons are written by web/icons.ts.
 export function Logo() {
-  return (
-    <svg viewBox="0 0 32 32" class="size-7 shrink-0" role="img" aria-label="fleet">
-      <defs>
-        <linearGradient id="fleet-logo" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" style={{ "stop-color": "var(--brand)" }} />
-          <stop offset="1" style={{ "stop-color": "var(--brand-strong)" }} />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="8" fill="url(#fleet-logo)" />
-      <rect x="12.5" y="7.5" width="7" height="7" rx="1.6" class="fill-brand-foreground" />
-      <rect
-        x="8.5"
-        y="16"
-        width="7"
-        height="7"
-        rx="1.6"
-        class="fill-brand-foreground"
-        opacity="0.85"
-      />
-      <rect
-        x="16.5"
-        y="16"
-        width="7"
-        height="7"
-        rx="1.6"
-        class="fill-brand-foreground"
-        opacity="0.6"
-      />
-    </svg>
-  );
+  return <img src={logoUrl} alt="fleet" class="size-7 shrink-0" />;
 }
 
 const R = 14;
