@@ -11,7 +11,7 @@ import {
   TableRow,
 } from "~/components/ui/table";
 import { cn } from "~/lib/utils";
-import { scrollingTable, sticky } from "~/lib/table";
+import { pinned, pinnedHead, scrollingTable, sticky } from "~/lib/table";
 import { busy, jobs, run, synced, useRefresh } from "./api";
 import type { SecretReport } from "../../fleet/secrets";
 
@@ -57,7 +57,7 @@ export function Secrets() {
 
   return (
     <Card class="max-h-full">
-      <CardHeader class="flex flex-row items-center gap-3">
+      <CardHeader class="flex flex-row flex-wrap items-center gap-x-3 gap-y-2">
         <CardTitle>Vault</CardTitle>
         <Show when={report()}>
           <span class="text-sm text-muted-foreground">
@@ -97,7 +97,7 @@ export function Secrets() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead class={sticky}>secret</TableHead>
+                <TableHead class={cn(sticky, pinnedHead)}>secret</TableHead>
                 <TableHead class={sticky}>used by</TableHead>
                 <TableHead class={cn("w-40", sticky)}>tags</TableHead>
               </TableRow>
@@ -106,7 +106,7 @@ export function Secrets() {
               <For each={rows()} keyed={(r) => r.secret}>
                 {(r) => (
                   <TableRow>
-                    <TableCell class="font-mono text-xs">{r().secret}</TableCell>
+                    <TableCell class={cn("font-mono text-xs", pinned)}>{r().secret}</TableCell>
                     <TableCell class="text-xs text-muted-foreground">
                       {r().projects === "-" ? "" : r().projects}
                     </TableCell>

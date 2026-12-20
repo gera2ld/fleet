@@ -17,7 +17,7 @@ import {
   TableRow,
 } from "~/components/ui/table";
 import { cn } from "~/lib/utils";
-import { scrollingTable, sticky } from "~/lib/table";
+import { pinned, pinnedHead, scrollingTable, sticky } from "~/lib/table";
 import { busy, status, type Cell, type StatusReport, statusRefresher, useRefresh } from "./api";
 import { serviceActions } from "./actions";
 import { act } from "./app";
@@ -146,7 +146,7 @@ export function Services() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead class={cn("w-48", sticky)}>service</TableHead>
+              <TableHead class={cn("w-48", sticky, pinnedHead)}>service</TableHead>
               <For each={report()!.hosts}>{(h) => <TableHead class={sticky}>{h}</TableHead>}</For>
             </TableRow>
           </TableHeader>
@@ -158,7 +158,7 @@ export function Services() {
                 <TableRow
                   class={s().scope.some((h) => s().cells[h]?.warn) ? "bg-red-500/[0.03]" : ""}
                 >
-                  <TableCell class="font-medium">
+                  <TableCell class={cn("font-medium", pinned)}>
                     <ActionMenu
                       service={s()}
                       hosts={[]}

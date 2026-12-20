@@ -30,8 +30,11 @@ export const [now, setNow] = createSignal(Date.now());
 
 // Whether the sidebar is open: this browser's choice, kept across reloads.
 const SIDEBAR_OPEN = "fleet.sidebarOpen";
+// With no choice made yet it starts open only where it gets its own column;
+// on a narrow screen it would cover the page.
+const savedSidebar = localStorage.getItem(SIDEBAR_OPEN);
 export const [sidebarOpen, setSidebarOpenSignal] = createSignal(
-  localStorage.getItem(SIDEBAR_OPEN) !== "0",
+  savedSidebar === null ? matchMedia("(min-width: 1024px)").matches : savedSidebar === "1",
 );
 export function setSidebarOpen(open: boolean): void {
   localStorage.setItem(SIDEBAR_OPEN, open ? "1" : "0");
