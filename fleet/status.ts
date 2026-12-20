@@ -6,7 +6,17 @@
 import { $ } from "bun";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { TMP_DIR, allHosts, serviceNames, hostsFor } from "./inv";
+import { existsSync } from "node:fs";
+import {
+  TMP_DIR,
+  allHosts,
+  dumpEntries,
+  hasBackup,
+  hostsFor,
+  service,
+  serviceDir,
+  serviceNames,
+} from "./inv";
 import { execSpec } from "./remote";
 
 type Box = {
@@ -49,7 +59,15 @@ export type StatusReport = {
   at: string;
   hosts: string[];
   unreachable: string[];
-  services: { name: string; scope: string[]; cells: Record<string, Cell> }[];
+  services: {
+    name: string;
+    scope: string[];
+    cells: Record<string, Cell>;
+    // What the manifest offers beyond deploys, so a UI shows only what applies.
+    prepare: boolean; // has a prepare.ts
+    dumps: boolean; // declares backup.dumps
+    backupVolumes: string[]; // volumes with a backup set
+  }[];
   // null: the host has no such mount (or did not answer — see unreachable).
   disks: { mount: string; cells: Record<string, Disk | null> }[];
   reboots: { host: string; packages: string[] }[];
@@ -361,7 +379,14 @@ export async function collectStatus(hosts: string[]): Promise<StatusReport> {
         orphans,
       );
     }
-    services.push({ name: svc, scope: scopeList, cells });
+    services.push({
+      name: svc,
+      scope: scopeList,
+      cells,
+      prepare: existsSync(join(serviceDir(svc), "prepare.ts")),
+      dumps: dumpEntries(svc).length > 0,
+      backupVolumes: Object.keys(service(svc).volumes).filter((v) => hasBackup(svc, v)),
+    });
   }
 
   // One row per mount seen on any host.

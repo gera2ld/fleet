@@ -27,7 +27,16 @@ export type Job = {
 };
 export type JobEvent = { type: "log"; entry: LogEntry } | { type: "end"; job: JobSummary };
 export type JobSummary = Omit<Job, "log">;
-export type StatusState = { report: StatusReport | null; error?: string; refreshing: boolean };
+export type StatusState = {
+  report: StatusReport | null;
+  error?: string;
+  refreshing: boolean;
+  // When the next refresh is due: the first read of the state after it starts one.
+  nextAt?: string;
+};
+// The server's whole store, as GET /api/state returns it. The server is the
+// only source of truth: a page mirrors this and never edits its own copy.
+export type ServerState = { jobs: JobSummary[]; running: string | null; status: StatusState };
 export type CommandInfo = {
   path: string;
   name: string[];
@@ -87,41 +96,58 @@ export async function serve(listen: string): Promise<void> {
 
   const jobs = new Map<string, Job>(); // insertion order = start order
   const subscribers = new Map<string, Set<(e: JobEvent) => void>>();
-  const locks = new Map<string, string>(); // lock key -> job id
+  // One job at a time across every client: a second call while one runs gets
+  // 409, so several open tabs cannot pile work onto the boxes.
+  let current: Job | null = null;
   const emit = (id: string, e: JobEvent) => {
     for (const fn of subscribers.get(id) ?? []) fn(e);
   };
+  // Bumped on every change to what /api/state returns, and sent as its ETag:
+  // a page polling an unchanged store gets an empty 304.
+  let version = 0;
+  const changed = () => void version++;
 
-  // --- the status cache: refreshed on a timer and after every job ---
-  let status: StatusState = {
-    report: null,
-    refreshing: false,
+  // --- the status cache: collected only when a page asks for it ---
+  // Nothing polls the boxes on its own: a read of /api/state starts a refresh
+  // when the report is older than STATUS_EVERY_MS or a job has run since, so
+  // with no page open no ssh happens. At most one refresh runs at a time.
+  let status: StatusState = { report: null, refreshing: false };
+  let collectedAt = 0; // last refresh end, success or not: a failure waits too
+  let stale = true;
+  const setStatus = (next: StatusState) => {
+    status = next;
+    changed();
   };
   let refreshing: Promise<void> | null = null;
   const refreshStatus = (): Promise<void> => {
     refreshing ??= (async () => {
-      status = { ...status, refreshing: true };
+      setStatus({ ...status, refreshing: true });
       try {
         // Its progress lines are for a terminal; here they go nowhere.
         const report = await withSink({ interactive: false, write: () => {} }, () =>
           collectStatus([]),
         );
-        status = { report, refreshing: false };
+        setStatus({ report, refreshing: false });
       } catch (e) {
-        status = { ...status, error: message(e), refreshing: false };
+        setStatus({ ...status, error: message(e), refreshing: false });
       } finally {
+        collected();
         refreshing = null;
       }
     })();
     return refreshing;
   };
-  void refreshStatus();
-  setInterval(() => void refreshStatus(), STATUS_EVERY_MS);
+  const collected = () => {
+    collectedAt = Date.now();
+    stale = false;
+    setStatus({ ...status, nextAt: new Date(collectedAt + STATUS_EVERY_MS).toISOString() });
+  };
+  const refreshIfStale = () => {
+    if (stale || Date.now() - collectedAt > STATUS_EVERY_MS) void refreshStatus();
+  };
 
   function start(def: AnyCommand, input: Record<string, unknown>): Job | { busy: Job } {
-    const key = def.lock?.(input);
-    const holder = key ? locks.get(key) : undefined;
-    if (holder) return { busy: jobs.get(holder)! };
+    if (current) return { busy: current };
     const job: Job = {
       id: crypto.randomUUID().slice(0, 8),
       command: commandPath(def),
@@ -134,7 +160,8 @@ export async function serve(listen: string): Promise<void> {
     for (const old of [...jobs.keys()].slice(0, Math.max(0, jobs.size - KEEP_JOBS))) {
       if (jobs.get(old)?.state !== "running") jobs.delete(old);
     }
-    if (key) locks.set(key, job.id);
+    current = job;
+    changed();
     console.log(`job ${job.id}: ${job.command} ${JSON.stringify(input)}`);
     const write = (stream: Stream, text: string) => {
       const entry = { t: Date.now(), stream, text };
@@ -146,8 +173,10 @@ export async function serve(listen: string): Promise<void> {
         (result: Result) => {
           job.result = result;
           job.state = result.ok ? "ok" : "failed";
-          if (def.name[0] === "status")
-            status = { report: result as StatusReport, refreshing: false };
+          if (def.name[0] === "status") {
+            setStatus({ report: result as StatusReport, refreshing: false });
+            collected();
+          }
         },
         (e: unknown) => {
           job.state = "error";
@@ -158,10 +187,15 @@ export async function serve(listen: string): Promise<void> {
       )
       .finally(() => {
         job.endedAt = new Date().toISOString();
-        if (key) locks.delete(key);
+        current = null;
         console.log(`job ${job.id}: ${job.state}`);
         emit(job.id, { type: "end", job: summary(job) });
-        if (def.name[0] !== "status") void refreshStatus();
+        // The boxes may have changed: the next read of the state refreshes.
+        if (def.name[0] !== "status") {
+          stale = true;
+          status = { ...status, nextAt: new Date().toISOString() };
+        }
+        changed();
       });
     return job;
   }
@@ -206,82 +240,103 @@ export async function serve(listen: string): Promise<void> {
     });
   }
 
-  const server = Bun.serve({
-    hostname,
-    port,
-    idleTimeout: 60,
-    routes: {
-      "/api/commands": {
-        GET: () =>
-          Response.json(
-            api.map((c): CommandInfo => ({
-              path: commandPath(c),
-              name: c.name,
-              description: c.description,
-              args: c.args ?? [],
-              schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
-            })),
-          ),
-      },
-      "/api/run/*": {
-        POST: async (req) => {
-          const path = new URL(req.url).pathname.slice("/api/run/".length);
-          const def = byPath.get(path);
-          if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
-          const text = await req.text();
-          let body: unknown;
-          try {
-            body = text ? JSON.parse(text) : {};
-          } catch {
-            return Response.json({ error: "body is not JSON" }, { status: 400 });
-          }
-          const parsed = def.input.safeParse(body);
-          if (!parsed.success) {
-            return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-          }
-          const job = start(def, parsed.data);
-          if ("busy" in job) {
-            return Response.json(
-              {
-                error: `busy: job ${job.busy.id} (${job.busy.command}) holds this lock`,
-                job: summary(job.busy),
-              },
-              { status: 409 },
-            );
-          }
-          return Response.json(summary(job), { status: 202 });
+  // A busy port is a plain error, not a stack trace.
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    server = Bun.serve({
+      hostname,
+      port,
+      idleTimeout: 60,
+      routes: {
+        "/api/commands": {
+          GET: () =>
+            Response.json(
+              api.map((c): CommandInfo => ({
+                path: commandPath(c),
+                name: c.name,
+                description: c.description,
+                args: c.args ?? [],
+                schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
+              })),
+            ),
+        },
+        "/api/run/*": {
+          POST: async (req) => {
+            const path = new URL(req.url).pathname.slice("/api/run/".length);
+            const def = byPath.get(path);
+            if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
+            const text = await req.text();
+            let body: unknown;
+            try {
+              body = text ? JSON.parse(text) : {};
+            } catch {
+              return Response.json({ error: "body is not JSON" }, { status: 400 });
+            }
+            const parsed = def.input.safeParse(body);
+            if (!parsed.success) {
+              return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
+            }
+            const job = start(def, parsed.data);
+            if ("busy" in job) {
+              return Response.json(
+                {
+                  error: `busy: job ${job.busy.id} (${job.busy.command}) is still running`,
+                  job: summary(job.busy),
+                },
+                { status: 409 },
+              );
+            }
+            return Response.json(summary(job), { status: 202 });
+          },
+        },
+        "/api/state": {
+          GET: (req) => {
+            refreshIfStale();
+            const etag = `"${version}"`;
+            if (req.headers.get("if-none-match") === etag)
+              return new Response(null, { status: 304, headers: { etag } });
+            const state: ServerState = {
+              jobs: [...jobs.values()].reverse().map(summary),
+              running: current?.id ?? null,
+              status,
+            };
+            return Response.json(state, { headers: { etag, "cache-control": "no-cache" } });
+          },
+        },
+        "/api/jobs/:id": {
+          GET: (req) => {
+            const job = jobs.get(req.params.id);
+            return job
+              ? Response.json(job)
+              : Response.json({ error: "no such job" }, { status: 404 });
+          },
+        },
+        "/api/jobs/:id/events": {
+          GET: (req) => {
+            const job = jobs.get(req.params.id);
+            return job
+              ? events(job, req)
+              : Response.json({ error: "no such job" }, { status: 404 });
+          },
+        },
+        // Starts a refresh and answers at once; /api/state shows it running.
+        "/api/status/refresh": {
+          POST: () => {
+            void refreshStatus();
+            return new Response(null, { status: 202 });
+          },
         },
       },
-      "/api/jobs": { GET: () => Response.json([...jobs.values()].reverse().map(summary)) },
-      "/api/jobs/:id": {
-        GET: (req) => {
-          const job = jobs.get(req.params.id);
-          return job
-            ? Response.json(job)
-            : Response.json({ error: "no such job" }, { status: 404 });
-        },
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path.startsWith("/api/")) return Response.json({ error: "not found" }, { status: 404 });
+        const asset = assets.get(path) ?? assets.get("/index.html")!;
+        return new Response(asset, { headers: { "content-type": asset.type } });
       },
-      "/api/jobs/:id/events": {
-        GET: (req) => {
-          const job = jobs.get(req.params.id);
-          return job ? events(job, req) : Response.json({ error: "no such job" }, { status: 404 });
-        },
-      },
-      "/api/status": { GET: () => Response.json(status) },
-      "/api/status/refresh": {
-        POST: async () => {
-          await refreshStatus();
-          return Response.json(status);
-        },
-      },
-    },
-    fetch(req) {
-      const path = new URL(req.url).pathname;
-      if (path.startsWith("/api/")) return Response.json({ error: "not found" }, { status: 404 });
-      const asset = assets.get(path) ?? assets.get("/index.html")!;
-      return new Response(asset, { headers: { "content-type": asset.type } });
-    },
-  });
+    });
+  } catch (e) {
+    throw new InventoryError(`serve: cannot listen on ${listen}: ${message(e)}`);
+  }
   console.log(`fleet serve: http://${server.hostname}:${server.port} (${api.length} commands)`);
   // Keep the process (and its jobs) alive until it is stopped.
   await new Promise(() => {});

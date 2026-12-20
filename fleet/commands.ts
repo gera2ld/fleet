@@ -13,7 +13,6 @@ import { printSecrets, secretCheck, secretList } from "./secrets";
 
 const service = z.string().describe("service name");
 const hosts = z.array(z.string()).default([]).describe("defaults to the service's own scope");
-const serviceLock = (i: { service: string }) => `service:${i.service}`;
 
 // The per-host lifecycle verbs share one shape.
 const svcInput = z.object({ service, hosts });
@@ -34,7 +33,6 @@ export const commands: AnyCommand[] = [
     description: "render a service's files into _tmp/<host>/<svc>/ (touches no box)",
     input: svcInput,
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: async (i) => {
       const { names, push } = await render(i.service, i.hosts);
       return { ok: true, hosts: names, push: Object.fromEntries(push) };
@@ -54,7 +52,6 @@ export const commands: AnyCommand[] = [
         .describe("remove containers of services no longer in the compose file"),
     }),
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => up(i.service, i.hosts, i),
   }),
   defineCommand({
@@ -62,7 +59,6 @@ export const commands: AnyCommand[] = [
     description: "bounce the running containers (no pull, no recreate)",
     input: svcInput,
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => restart(i.service, i.hosts),
   }),
   defineCommand({
@@ -70,7 +66,6 @@ export const commands: AnyCommand[] = [
     description: "overwrite the volumes' declared config files (follow with up --force-recreate)",
     input: svcInput,
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => pushVolumes(i.service, i.hosts),
   }),
   defineCommand({
@@ -83,7 +78,6 @@ export const commands: AnyCommand[] = [
         .describe("also remove containers of services no longer in the compose file"),
     }),
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => down(i.service, i.hosts, i),
   }),
   defineCommand({
@@ -91,7 +85,6 @@ export const commands: AnyCommand[] = [
     description: "create missing volumes and seed empty ones (never touches seeded data)",
     input: svcInput,
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => setupVolumes(i.service, i.hosts),
   }),
   defineCommand({
@@ -99,7 +92,6 @@ export const commands: AnyCommand[] = [
     description: "snapshot the service's declared database dumps to restic",
     input: svcInput,
     args: ["service", "hosts"],
-    lock: serviceLock,
     run: (i) => dumpBackup(i.service, i.hosts),
   }),
   // Deploy runs this with no force, so only a human can change a committed value.
@@ -111,7 +103,6 @@ export const commands: AnyCommand[] = [
       force: z.boolean().optional().describe("regenerate, replacing the committed values"),
     }),
     args: ["service"],
-    lock: serviceLock,
     run: async (i) => {
       await prepareService(i.service, { force: i.force });
       return { ok: true };
@@ -133,7 +124,6 @@ export const commands: AnyCommand[] = [
         .describe("write the scripts to _tmp/<host>/_host/ and touch no box"),
     }),
     args: ["hosts"],
-    lock: () => "setup",
     run: (i) => setup(i.hosts, i),
   }),
   defineCommand({
@@ -141,7 +131,6 @@ export const commands: AnyCommand[] = [
     description: "snapshot a volume's declared backup set to the restic repository",
     input: z.object({ volume: z.string(), host: z.string() }),
     args: ["volume", "host"],
-    lock: (i) => `volume:${i.host}:${i.volume}`,
     run: (i) => resticBackup(i.volume, i.host),
   }),
   defineCommand({

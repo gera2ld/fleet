@@ -18,8 +18,6 @@ export type CommandDef<S extends z.ZodObject = z.ZodObject, R extends Result = R
   args?: (keyof z.infer<S> & string)[];
   // false keeps it off the HTTP API (still a CLI verb).
   api?: boolean;
-  // Jobs sharing a lock key never run at once in one `serve`.
-  lock?(input: z.infer<S>): string | undefined;
   run(input: z.infer<S>): Promise<R>;
   // Terminal rendering of the result, after the run's own output.
   print?(result: R): void;

@@ -9,7 +9,7 @@ import {
   TableRow,
 } from "~/components/ui/table";
 import { cn } from "~/lib/utils";
-import { run, status } from "./api";
+import { busy, run, status, statusRefresher, useRefresh } from "./api";
 import { Button } from "~/components/ui/button";
 
 const size = (blocks: number) => {
@@ -22,6 +22,7 @@ const size = (blocks: number) => {
 };
 
 export function Hosts() {
+  useRefresh(statusRefresher);
   const report = () => status().report;
   return (
     <Show
@@ -102,14 +103,16 @@ export function Hosts() {
             <CardTitle>Host setup</CardTitle>
           </CardHeader>
           <CardContent class="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => run("setup", { check: true })}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy()}
+              onClick={() => run("setup", { check: true })}
+            >
               Check drift
             </Button>
-            <Button variant="outline" size="sm" onClick={() => run("setup", {})}>
+            <Button variant="outline" size="sm" disabled={busy()} onClick={() => run("setup", {})}>
               Apply setup
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => run("secret/check", {})}>
-              Check secrets
             </Button>
           </CardContent>
         </Card>

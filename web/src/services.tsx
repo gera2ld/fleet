@@ -17,29 +17,43 @@ import {
   TableRow,
 } from "~/components/ui/table";
 import { cn } from "~/lib/utils";
-import { status, type Cell } from "./api";
-import { SERVICE_ACTIONS } from "./actions";
+import { scrollingTable, sticky } from "~/lib/table";
+import { busy, status, type Cell, type StatusReport, statusRefresher, useRefresh } from "./api";
+import { serviceActions } from "./actions";
 import { act } from "./app";
 
 // The actions for a service, scoped to the given hosts (empty: its own scope).
-function ActionMenu(props: { service: string; hosts: string[]; trigger: any; class?: string }) {
+function ActionMenu(props: {
+  service: StatusReport["services"][number];
+  hosts: string[];
+  trigger: any;
+  class?: string;
+}) {
+  const actions = () => serviceActions(props.service, props.hosts);
+  const subject = () =>
+    `${props.service.name} ${props.hosts.length ? `on ${props.hosts.join(", ")}` : "(its scope)"}`;
   return (
     <DropdownMenu
       onAction={(value) => {
-        const action = SERVICE_ACTIONS.find((a) => a.value === value);
-        if (action) act(action, props.service, props.hosts);
+        const action = actions().find((a) => a.value === value);
+        if (action) act(action, subject());
       }}
     >
       <DropdownMenuTrigger class={props.class}>{props.trigger}</DropdownMenuTrigger>
       <DropdownMenuContent>
         <DropdownMenuGroup>
           <DropdownMenuLabel>
-            {props.service} {props.hosts.length ? `on ${props.hosts.join(", ")}` : "(its scope)"}
+            {subject()}
+            {busy() ? " · waiting for the running job" : ""}
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <For each={SERVICE_ACTIONS}>
+          <For each={actions()}>
             {(a) => (
-              <DropdownMenuItem value={a.value} variant={a.confirm ? "destructive" : "default"}>
+              <DropdownMenuItem
+                value={a.value}
+                variant={a.confirm ? "destructive" : "default"}
+                disabled={busy()}
+              >
                 {a.label}
               </DropdownMenuItem>
             )}
@@ -69,7 +83,11 @@ function title(cell: Cell): string {
     .join("\n");
 }
 
-function StatusCell(props: { service: string; host: string; cell: Cell }) {
+function StatusCell(props: {
+  service: StatusReport["services"][number];
+  host: string;
+  cell: Cell;
+}) {
   const c = () => props.cell;
   // Out of scope and absent is the correct state: nothing to act on.
   const quiet = () => c().state === "none" && !c().inScope && c().orphans === 0;
@@ -113,6 +131,7 @@ function StatusCell(props: { service: string; host: string; cell: Cell }) {
 }
 
 export function Services() {
+  useRefresh(statusRefresher);
   const report = () => status().report;
   return (
     <Show
@@ -123,12 +142,12 @@ export function Services() {
         </p>
       }
     >
-      <div class="rounded-xl border">
+      <div class={cn("overflow-hidden rounded-xl border bg-card", scrollingTable)}>
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead class="w-48">service</TableHead>
-              <For each={report()!.hosts}>{(h) => <TableHead>{h}</TableHead>}</For>
+              <TableHead class={cn("w-48", sticky)}>service</TableHead>
+              <For each={report()!.hosts}>{(h) => <TableHead class={sticky}>{h}</TableHead>}</For>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -141,7 +160,7 @@ export function Services() {
                 >
                   <TableCell class="font-medium">
                     <ActionMenu
-                      service={s().name}
+                      service={s()}
                       hosts={[]}
                       class="cursor-pointer rounded-md px-1 -mx-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
                       trigger={<span>{s().name}</span>}
@@ -150,7 +169,7 @@ export function Services() {
                   <For each={report()!.hosts}>
                     {(h) => (
                       <TableCell>
-                        <StatusCell service={s().name} host={h} cell={s().cells[h]!} />
+                        <StatusCell service={s()} host={h} cell={s().cells[h]!} />
                       </TableCell>
                     )}
                   </For>

@@ -1,20 +1,42 @@
-// The dashboard's state and its calls to `fleet serve`. Plain module-level
-// signals: there is one page and one server, so no context is needed.
-import { createSignal } from "solid-js";
-import type { CommandInfo, JobEvent, JobSummary, LogEntry, StatusState } from "../../fleet/serve";
+// The dashboard's calls to `fleet serve`. The server's store is the only
+// source of truth: `state` mirrors GET /api/state, only sync() writes it, and
+// an action never edits it locally, it asks the server and syncs.
+import { createSignal, onCleanup } from "solid-js";
+import type { JobEvent, JobSummary, LogEntry, ServerState, StatusState } from "../../fleet/serve";
 
-export type { CommandInfo, JobSummary, LogEntry, StatusState };
+export type { JobSummary, LogEntry, StatusState };
 export type { Cell, StatusReport } from "../../fleet/status";
 
-const POLL_MS = 5_000;
+const POLL_MS = 2_000;
 
-export const [status, setStatus] = createSignal<StatusState>({ report: null, refreshing: false });
-export const [jobs, setJobs] = createSignal<JobSummary[]>([]);
-export const [commandList, setCommandList] = createSignal<CommandInfo[]>([]);
+// False until the first answer: before it, "no jobs" means "not known yet".
+export const [synced, setSynced] = createSignal(false);
+const [state, setState] = createSignal<ServerState>({
+  jobs: [],
+  running: null,
+  status: { report: null, refreshing: false },
+});
+export const status = () => state().status;
+export const jobs = () => state().jobs;
+// The server runs one job at a time; while one runs, every action waits.
+export const runningJob = () => jobs().find((j) => j.id === state().running);
+export const busy = () => state().running !== null;
+
+// Page-local view state: which job's log is open, and the last error.
 export const [selectedId, setSelectedId] = createSignal<string | null>(null);
 export const [log, setLog] = createSignal<LogEntry[]>([]);
 export const [notice, setNotice] = createSignal<string | null>(null);
 export const [now, setNow] = createSignal(Date.now());
+
+// Whether the sidebar is open: this browser's choice, kept across reloads.
+const SIDEBAR_OPEN = "fleet.sidebarOpen";
+export const [sidebarOpen, setSidebarOpenSignal] = createSignal(
+  localStorage.getItem(SIDEBAR_OPEN) !== "0",
+);
+export function setSidebarOpen(open: boolean): void {
+  localStorage.setItem(SIDEBAR_OPEN, open ? "1" : "0");
+  setSidebarOpenSignal(open);
+}
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, init);
@@ -23,40 +45,98 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-async function poll(): Promise<void> {
+// The store's version as an ETag: an unchanged store answers 304 with no
+// body, and the current objects stay, so nothing re-renders (an open menu
+// stays open).
+let etag = "";
+async function fetchState(): Promise<void> {
   try {
-    const [s, j] = await Promise.all([
-      getJson<StatusState>("/api/status"),
-      getJson<JobSummary[]>("/api/jobs"),
-    ]);
-    // Unchanged is common (the server refreshes once a minute): keep the
-    // current objects so nothing re-renders.
-    const cur = status();
-    if (s.report?.at !== cur.report?.at || s.refreshing !== cur.refreshing || s.error !== cur.error)
-      setStatus(s);
-    setJobs(j);
+    const r = await fetch("/api/state", { headers: etag ? { "if-none-match": etag } : {} });
+    if (r.status !== 304) {
+      if (!r.ok) throw new Error(r.statusText);
+      setState((await r.json()) as ServerState);
+      etag = r.headers.get("etag") ?? "";
+    }
+    setSynced(true);
   } catch (e) {
     setNotice(`cannot reach fleet serve: ${e instanceof Error ? e.message : e}`);
   }
 }
 
+// At most one request in flight. A call during one does not start another:
+// it asks for exactly one more after it, since the one in flight may predate
+// whatever the caller just changed. Every caller resolves once that is done.
+let inflight: Promise<void> | null = null;
+let again = false;
+export function sync(): Promise<void> {
+  if (inflight) {
+    again = true;
+    return inflight;
+  }
+  inflight = (async () => {
+    do {
+      again = false;
+      await fetchState();
+    } while (again);
+    inflight = null;
+  })();
+  return inflight;
+}
+
+// The next poll is scheduled when the last one is done, so a slow server
+// never gets a pile of requests, and a hidden tab does not poll at all.
+let timer: ReturnType<typeof setTimeout> | undefined;
+async function poll(): Promise<void> {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  await sync();
+  // Two polls can wait on one sync (a tab shown mid-poll): keep one timer.
+  clearTimeout(timer);
+  if (!document.hidden) timer = setTimeout(() => void poll(), POLL_MS);
+}
+
 export function start(): void {
   void poll();
-  void getJson<CommandInfo[]>("/api/commands").then(setCommandList);
-  setInterval(() => void poll(), POLL_MS);
+  document.addEventListener("visibilitychange", () => void poll());
   setInterval(() => setNow(Date.now()), 1_000);
 }
 
 export async function refreshStatus(): Promise<void> {
-  setStatus({ ...status(), refreshing: true });
-  setStatus(await getJson<StatusState>("/api/status/refresh", { method: "POST" }));
+  await fetch("/api/status/refresh", { method: "POST" });
+  await sync();
 }
+
+// What the header's Refresh button does on the current page: each page
+// registers one while it is mounted.
+export type Refresher = {
+  refresh: () => void;
+  pending: () => boolean; // its refresh is under way
+  at: () => string | undefined; // when its data was last fetched
+  nextAt?: () => string | undefined; // when it refreshes by itself, if it does
+  disabled?: () => boolean; // cannot start now (a job-based refresh while a job runs)
+};
+const [refresher, setRefresher] = createSignal<Refresher | null>(null);
+export { refresher };
+export function useRefresh(r: Refresher): void {
+  setRefresher(() => r);
+  onCleanup(() => setRefresher((cur) => (cur === r ? null : cur)));
+}
+
+// Services and Hosts both show the status report.
+export const statusRefresher: Refresher = {
+  refresh: () => void refreshStatus(),
+  pending: () => status().refreshing,
+  at: () => status().report?.at,
+  nextAt: () => status().nextAt,
+};
 
 // Following one job at a time: its log replays, then streams until it ends.
 let source: EventSource | null = null;
+// Opening a job's log opens the sidebar, so an action shows its output.
 export function select(id: string): void {
   source?.close();
   setSelectedId(id);
+  setSidebarOpen(true);
   const entries: LogEntry[] = [];
   setLog([]);
   source = new EventSource(`/api/jobs/${id}/events`);
@@ -66,23 +146,27 @@ export function select(id: string): void {
     );
     setLog([...entries]);
   });
-  source.addEventListener("end", (e) => {
-    const { job } = JSON.parse((e as MessageEvent).data) as Extract<JobEvent, { type: "end" }>;
-    setJobs(jobs().map((j) => (j.id === job.id ? job : j)));
+  source.addEventListener("end", () => {
+    void sync();
     source?.close();
     source = null;
   });
 }
 
-export async function run(command: string, input: Record<string, unknown>): Promise<void> {
+// follow: open the job's log (and so the sidebar); off for background runs.
+export async function run(
+  command: string,
+  input: Record<string, unknown>,
+  { follow = true } = {},
+): Promise<void> {
   setNotice(null);
   try {
     const job = await getJson<JobSummary>(`/api/run/${command}`, {
       method: "POST",
       body: JSON.stringify(input),
     });
-    setJobs([job, ...jobs().filter((j) => j.id !== job.id)]);
-    select(job.id);
+    await sync();
+    if (follow) select(job.id);
   } catch (e) {
     const err = e as Error & { body?: { job?: JobSummary } };
     setNotice(err.message);

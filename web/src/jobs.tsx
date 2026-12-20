@@ -23,7 +23,7 @@ export function Jobs() {
     if (atEnd) requestAnimationFrame(() => pre && (pre.scrollTop = pre.scrollHeight));
   };
   return (
-    <aside class="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card">
+    <section class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card">
       <div class="border-b px-3 py-2 text-sm font-medium">Jobs</div>
       <div class="max-h-[38%] shrink-0 overflow-auto border-b">
         <For
@@ -85,6 +85,6 @@ export function Jobs() {
           </details>
         </Show>
       </Show>
-    </aside>
+    </section>
   );
 }

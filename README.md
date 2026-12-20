@@ -92,10 +92,12 @@ HTTP routes from it, so the two front ends never drift apart.
 - `fleet serve` serves a dashboard (Solid + solid-ui, built in memory by Vite at
   start) and the API. `POST /api/run/<command>` with the input as a JSON body
   starts a job and returns its id. `GET /api/jobs/<id>/events` streams the
-  job's output over SSE and ends with its result. `GET /api/status` is the
-  status report, refreshed every minute and after each job. `GET /api/commands`
-  lists the commands with their input's JSON Schema. Jobs on the same service
-  never overlap (409), and they live in memory only.
+  job's output over SSE and ends with its result. `GET /api/state` is the
+  server's whole store, which the dashboard mirrors: the jobs, the one running
+  (if any), and the status report, refreshed every minute and after each job
+  (`POST /api/status/refresh` asks for one now). `GET /api/commands`
+  lists the commands with their input's JSON Schema. One job runs at a time:
+  a call while one is running gets 409 naming it. Jobs live in memory only.
 - There is **no auth**. `--listen` defaults to `127.0.0.1:7070`: bind it
   somewhere only you can reach, such as a mesh IP that an ACL limits to your own
   devices.
