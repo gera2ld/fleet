@@ -120,6 +120,7 @@ export function fleetImage(name: string): string {
 // `writable` marks a volume the app writes itself; `files` maps volume paths to
 // repo templates. `backup` is what `fleet volume restic-backup` snapshots:
 // `sqlite` entries get an online .backup copy (safe while the service runs),
+// `duckdb` entries are copied while the service is paused for a moment,
 // `file` entries are read as they are and may be a directory. It is `file`,
 // not `files`, because the push mapping above owns that name.
 const VolumeSpecSchema = z.object({
@@ -131,6 +132,7 @@ const VolumeSpecSchema = z.object({
     (v) => v ?? {},
     z.strictObject({
       sqlite: z.array(z.string().min(1)).default([]),
+      duckdb: z.array(z.string().min(1)).default([]),
       file: z.array(z.string().min(1)).default([]),
     }),
   ),
@@ -484,10 +486,10 @@ export function volumeFiles(svc: string): VolumeFile[] {
   return out;
 }
 
-export type BackupKind = "sqlite" | "file";
+export type BackupKind = "sqlite" | "duckdb" | "file";
 export type BackupEntry = { vol: string; path: string; kind: BackupKind };
 
-// The declared backup entries: sqlite first, then plain files, each in
+// The declared backup entries: databases first, then plain files, each in
 // declaration order.
 export function backupEntries(svc: string, vol: string): BackupEntry[] {
   const spec = service(svc).volumes[vol];
@@ -499,8 +501,12 @@ export function backupEntries(svc: string, vol: string): BackupEntry[] {
       path: checkBackupPath(`${svc}/service.yaml`, vol, p),
       kind,
     });
-  const { sqlite, file } = spec.backup;
-  return [...sqlite.map(entry("sqlite")), ...file.map(entry("file"))];
+  const { sqlite, duckdb, file } = spec.backup;
+  return [
+    ...sqlite.map(entry("sqlite")),
+    ...duckdb.map(entry("duckdb")),
+    ...file.map(entry("file")),
+  ];
 }
 
 export function hasBackup(svc: string, vol: string): boolean {

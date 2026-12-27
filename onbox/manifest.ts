@@ -1,10 +1,11 @@
-import { hostsFor, service, serviceNames } from "../fleet/inv";
+import { hasBackup, hostsFor, service, serviceNames } from "../fleet/inv";
 
 export type VolumeSpec = {
   svc: string;
   vol: string;
   hosts: string[];
   sqlite: string[];
+  duckdb: string[];
   file: string[];
 };
 export type BackupManifest = { volumes: VolumeSpec[] };
@@ -13,12 +14,13 @@ export function buildManifest(): BackupManifest {
   const volumes: VolumeSpec[] = [];
   for (const svc of serviceNames()) {
     for (const [vol, spec] of Object.entries(service(svc).volumes)) {
-      if (spec.backup.sqlite.length === 0 && spec.backup.file.length === 0) continue;
+      if (!hasBackup(svc, vol)) continue;
       volumes.push({
         svc,
         vol,
         hosts: hostsFor(svc, []),
         sqlite: [...spec.backup.sqlite],
+        duckdb: [...spec.backup.duckdb],
         file: [...spec.backup.file],
       });
     }

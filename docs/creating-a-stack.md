@@ -62,6 +62,7 @@ volumes: # OPTIONAL: external volumes the service expects
       <path/in/vol>: <repo-relative-template>
     backup: #   OPTIONAL: what `volume restic-backup` snapshots
       sqlite: [] #   live dbs → online .backup copy
+      duckdb: [] #   live dbs → copied while the service is paused for a moment
       file: [] #   read as-is; a path or a whole directory
 public_ports: ["443", "443/udp"] # OPTIONAL published ports bound to every interface
 servers: # OPTIONAL deploy scope; absent = all servers

@@ -1,6 +1,6 @@
 // The restic pair of the volume toolbox, driven by a volume's manifest `backup:`
-// list: `sqlite` entries are staged with `.backup`, `file` entries read as they
-// are, and both land in ONE snapshot. Every container runs on the host holding
+// list: `sqlite` entries are staged with `.backup`, `duckdb` entries copied during
+// a short pause, `file` entries read as they are, and all land in ONE snapshot. Every container runs on the host holding
 // the volume, so the data never lands on the center.
 import { $ } from "bun";
 import {
@@ -13,12 +13,12 @@ import {
   backupEntries,
   dumpEntries,
   fleetImage,
-  hasBackup,
   hostsFor,
   service,
   serviceNames,
   sshTarget,
 } from "./inv";
+import { DUCKDB_SNAPSHOT } from "../shared/backup";
 import { loadEnv } from "../shared/load-env";
 import { containerLookup, execSpec, shQuote, type HostsResult } from "./remote";
 import { sh } from "./out";
@@ -28,7 +28,7 @@ import { readSecret } from "./prepare";
 // it holds the repository index, which would otherwise be re-fetched per run.
 const SCRATCH = "fleet-restic-scratch";
 const CACHE = "fleet-restic-cache";
-// Staging root for sqlite snapshots: a sibling of the volume root, not inside
+// Staging root for database snapshots: a sibling of the volume root, not inside
 // it — the live volume is mounted read-only and docker would have to create a
 // mountpoint in there. Hence a declared path may not start with `.fleet/`.
 const STAGE = "/.fleet";
@@ -129,6 +129,12 @@ function snapshotStep(vol: string, mount: string, at: string, p: string): string
   );
 }
 
+// All of a volume's duckdb files in one pause; see DUCKDB_SNAPSHOT.
+function duckdbStep(vol: string, dbs: string[]): string {
+  const images = [fleetImage("SQLITE_IMAGE"), fleetImage("DUCKDB_IMAGE")];
+  return `sh -c ${shQuote(DUCKDB_SNAPSHOT)} sh ${shQuote(vol)} "$W" ${[...images, ...dbs].map(shQuote).join(" ")}`;
+}
+
 // --hostname, or restic records a container id and `restore latest --host <box>`
 // cannot pick the right snapshot.
 function resticStep(host: string, mounts: string[], args: string): string {
@@ -140,7 +146,7 @@ function resticStep(host: string, mounts: string[], args: string): string {
 
 const scratch = (dst: string) => `-v "$W":${shQuote(dst)}`;
 
-// One snapshot per volume, holding the whole declared set: `sqlite` entries
+// One snapshot per volume, holding the whole declared set: databases
 // staged under /.fleet, `file` entries read off the live volume (mounted
 // read-only). No narrower mode — a partial snapshot would be the newest match
 // for the next restore.
@@ -154,7 +160,9 @@ export async function resticBackup(vol: string, host: string): Promise<{ ok: boo
     );
   }
   const envFile = await resticEnv();
-  const staged = entries.filter((e) => e.kind === "sqlite");
+  const staged = entries.filter((e) => e.kind !== "file");
+  const sqlite = staged.filter((e) => e.kind === "sqlite");
+  const duckdb = staged.filter((e) => e.kind === "duckdb");
   const live = entries.filter((e) => e.kind === "file");
   // No host tag: restic records the box itself from --hostname, which is what
   // `restore latest --host <box>` selects on.
@@ -170,7 +178,15 @@ export async function resticBackup(vol: string, host: string): Promise<{ ok: boo
   const script =
     prologue(vol) +
     [
-      ...staged.map((e) => snapshotStep(vol, STAGE, `${STAGE}/${e.path}`, e.path)),
+      ...sqlite.map((e) => snapshotStep(vol, STAGE, `${STAGE}/${e.path}`, e.path)),
+      ...(duckdb.length > 0
+        ? [
+            duckdbStep(
+              vol,
+              duckdb.map((e) => e.path),
+            ),
+          ]
+        : []),
       resticStep(
         host,
         [scratch(`${STAGE}:ro`), `-v ${shQuote(`${vol}:/${svc}:ro`)}`],
@@ -185,7 +201,8 @@ export async function resticBackup(vol: string, host: string): Promise<{ ok: boo
 }
 
 // Nothing may still mount the volume (a raw write under a live service corrupts
-// the db), and a restored db's -wal/-shm go, or sqlite replays a stale WAL.
+// the db), and a restored db's -wal/-shm (.wal for
+// duckdb) go, or the database replays a stale WAL.
 export async function resticRestore(vol: string, host: string, snap: string) {
   sshTarget(host);
   const svc = owner(vol);
@@ -196,7 +213,6 @@ export async function resticRestore(vol: string, host: string, snap: string) {
     );
   }
   const envFile = await resticEnv();
-  const at = `/${svc}`;
   const gate =
     `c=$(docker ps -q --filter ${shQuote(`volume=${vol}`)})\n` +
     `if [ -n "$c" ]; then\n` +
@@ -208,13 +224,8 @@ export async function resticRestore(vol: string, host: string, snap: string) {
   // latest snapshot from any host, so a migration restores onto a box that
   // never backed up. The <host> arg only selects the box to restore onto
   // (and whose credentials to use).
-  // Only filter by volume when a service backs up more than one, or snapshots
-  // taken before the tag existed stop matching.
-  const volTag =
-    Object.keys(service(svc).volumes).filter((v) => hasBackup(svc, v)).length > 1
-      ? ` --tag ${shQuote(`vol=${vol}`)}`
-      : "";
-  const sel = snap ? shQuote(snap) : `latest --path ${shQuote(at)}${volTag}`;
+  // Selected by tag: `--path` matches only the exact paths a snapshot was given.
+  const sel = snap ? shQuote(snap) : `latest --tag ${shQuote(`svc=${svc},vol=${vol}`)}`;
   // `cat >` truncates in place, so the inode keeps the owner and mode the app had;
   // onto an empty volume everything lands root-owned (the README says how to
   // fix). A directory entry is copied recursively.
@@ -228,15 +239,15 @@ export async function resticRestore(vol: string, host: string, snap: string) {
       `mkdir -p $(dirname ${shQuote(dst)})`,
       `if [ -d ${shQuote(src)} ]; then mkdir -p ${shQuote(dst)}; cp -a ${shQuote(`${src}/.`)} ${shQuote(`${dst}/`)}; ${keep};` +
         `else cat ${shQuote(src)} > ${shQuote(dst)}; ${keep}; fi`,
-      `rm -f ${shQuote(`${dst}-wal`)} ${shQuote(`${dst}-shm`)}`,
+      `rm -f ${[`${dst}-wal`, `${dst}-shm`, `${dst}.wal`].map(shQuote).join(" ")}`,
     ].join("; ");
   };
   const payload = [
     "set -e",
     ...entries.map((e) =>
-      e.kind === "sqlite"
-        ? put(`/out${STAGE}/${e.path}`, e.path)
-        : put(`/out/${svc}/${e.path}`, e.path),
+      e.kind === "file"
+        ? put(`/out/${svc}/${e.path}`, e.path)
+        : put(`/out${STAGE}/${e.path}`, e.path),
     ),
   ].join("; ");
   const script =

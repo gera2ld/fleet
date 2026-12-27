@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { fail, restic, sqlite_snapshot } from "../shared/backup";
+import { duckdb_snapshot, fail, restic, sqlite_snapshot } from "../shared/backup";
 import { ensureEnvs } from "../shared/env";
 import { loadManifest, selectVolumes } from "./manifest";
 
@@ -46,6 +46,18 @@ export async function main(): Promise<void> {
             scratch: SCRATCH,
             image: SQLITE_IMAGE,
           }),
+        );
+      }
+      if (v.duckdb.length > 0) {
+        const { DUCKDB_IMAGE } = ensureEnvs(["DUCKDB_IMAGE"]);
+        paths.push(
+          ...(await duckdb_snapshot({
+            volume: v.vol,
+            dbs: v.duckdb,
+            scratch: SCRATCH,
+            copyImage: SQLITE_IMAGE,
+            image: DUCKDB_IMAGE,
+          })),
         );
       }
       for (const p of v.file) paths.push(`/${v.svc}/${p}`);
