@@ -29,6 +29,7 @@ import {
 import type { Action } from "./actions";
 import { Jobs } from "./jobs";
 import { Logo, RefreshRing } from "./refresh";
+import { UserMenu } from "./user";
 
 // A destructive action waits here for a yes; subject names what it acts on.
 type Pending = { action: Action; subject: string };
@@ -109,6 +110,7 @@ function Header() {
         >
           <SidebarIcon open={sidebarOpen()} />
         </Button>
+        <UserMenu />
       </div>
     </header>
   );

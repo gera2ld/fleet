@@ -18,6 +18,8 @@ import { withSink, type Stream } from "./out";
 import type { StatusReport } from "./status";
 
 // The wire types, shared with the dashboard (web/src/api.ts imports them).
+// Who the proxy in front signed in; a field is empty where it sent none.
+export type User = { email: string; picture: string; signOut: string };
 export type LogEntry = { t: number; stream: Stream; text: string };
 export type JobState = "queued" | "running" | "ok" | "failed" | "error";
 export type Job = {
@@ -344,6 +346,19 @@ export async function serve(listen: string): Promise<void> {
             await whenEnded(job);
             // An error status, so that `curl --fail` fails when the job does.
             return Response.json(view(req, job), { status: job.state === "ok" ? 200 : 500 });
+          }),
+        },
+        "/api/user": {
+          GET: guard((req) => {
+            const h = (name: string) => req.headers.get(name) ?? "";
+            const user: User = {
+              email: h("x-auth-request-email"),
+              picture: h("x-auth-request-picture"),
+              signOut: h("x-sign-out-url"),
+            };
+            return Response.json(user.email ? user : null, {
+              headers: { "cache-control": "no-store" },
+            });
           }),
         },
         "/api/state": {

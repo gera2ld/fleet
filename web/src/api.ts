@@ -2,7 +2,14 @@
 // source of truth: `state` mirrors GET /api/state, only sync() writes it, and
 // an action never edits it locally, it asks the server and syncs.
 import { createSignal, onCleanup } from "solid-js";
-import type { JobEvent, JobSummary, LogEntry, ServerState, StatusState } from "../../fleet/serve";
+import type {
+  JobEvent,
+  JobSummary,
+  LogEntry,
+  ServerState,
+  StatusState,
+  User,
+} from "../../fleet/serve";
 
 export type { JobSummary, LogEntry, StatusState };
 export type { Cell, StatusReport } from "../../fleet/status";
@@ -27,6 +34,7 @@ export const busy = () => state().running !== null;
 export const [selectedId, setSelectedId] = createSignal<string | null>(null);
 export const [log, setLog] = createSignal<LogEntry[]>([]);
 export const [notice, setNotice] = createSignal<string | null>(null);
+export const [user, setUser] = createSignal<User | null>(null);
 export const [now, setNow] = createSignal(Date.now());
 
 // Whether the sidebar is open: this browser's choice, kept across reloads.
@@ -101,6 +109,7 @@ async function poll(): Promise<void> {
 
 export function start(): void {
   void poll();
+  getJson<User | null>("/api/user").then(setUser, () => {}); // fetchState reports a dead server
   document.addEventListener("visibilitychange", () => void poll());
   setInterval(() => setNow(Date.now()), 1_000);
 }

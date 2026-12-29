@@ -91,7 +91,9 @@ lists the commands.
   the file can reach: mount its directory into the containers that should.
 - Web pages of other sites are refused, and so is any host but `localhost` or an
   IP address. A proxy that signs people in has to send `localhost` as `Host`, and
-  `http://localhost` as `Origin` in place of its own.
+  `http://localhost` as `Origin` in place of its own. The dashboard has a user
+  menu when it also sends `X-Auth-Request-Email`, and optionally
+  `X-Auth-Request-Picture` and `X-Sign-Out-Url`.
 - Each job runs in a process of its own, so it uses what is in the checkout now.
   The server itself changes only on a restart.
 - [`examples/fleet-serve.service`](examples/fleet-serve.service) keeps it running
