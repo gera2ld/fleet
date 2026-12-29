@@ -61,6 +61,8 @@ export type SpawnOpts = {
   // Drop stdout and stderr both (probes whose output means nothing).
   quiet?: boolean;
   env?: Record<string, string | undefined>;
+  // Opens an IPC channel; called with every message the child sends.
+  ipc?: (message: unknown) => void;
 };
 
 // A child process whose stdout and stderr follow the sink: inherited on a
@@ -74,6 +76,7 @@ export function spawn(cmd: string[], opts: SpawnOpts = {}) {
     stdout: opts.quiet ? "ignore" : (opts.stdout ?? routedIo),
     stderr: routedIo,
     env: opts.env,
+    ipc: opts.ipc,
   });
   const pumps: Promise<void>[] = [];
   if (sink && routedIo === "pipe") {

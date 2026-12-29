@@ -18,7 +18,8 @@ const [state, setState] = createSignal<ServerState>({
 });
 export const status = () => state().status;
 export const jobs = () => state().jobs;
-// The server runs one job at a time; while one runs, every action waits.
+// The server runs one job at a time and queues the rest; the page offers no new
+// action while one runs.
 export const runningJob = () => jobs().find((j) => j.id === state().running);
 export const busy = () => state().running !== null;
 
@@ -171,9 +172,7 @@ export async function run(
     await sync();
     if (follow) select(job.id);
   } catch (e) {
-    const err = e as Error & { body?: { job?: JobSummary } };
-    setNotice(err.message);
-    if (err.body?.job) select(err.body.job.id);
+    setNotice((e as Error).message);
   }
 }
 

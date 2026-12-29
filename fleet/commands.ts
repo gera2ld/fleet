@@ -9,6 +9,7 @@ import { dumpBackup, resticBackup } from "./backup";
 import { prepareService } from "./prepare";
 import { collectStatus, printStatus } from "./status";
 import { setup } from "./host";
+import { update } from "./update";
 import { printSecrets, secretCheck, secretList } from "./secrets";
 
 const service = z.string().describe("service name");
@@ -53,6 +54,12 @@ export const commands: AnyCommand[] = [
     }),
     args: ["service", "hosts"],
     run: (i) => up(i.service, i.hosts, i),
+  }),
+  defineCommand({
+    name: ["update"],
+    description: "update this checkout and its engine (touches no box)",
+    input: z.object({}),
+    run: () => update(),
   }),
   defineCommand({
     name: ["restart"],

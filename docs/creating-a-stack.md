@@ -244,7 +244,7 @@ env: # precedence: fleet default < fleet <host>
   command with a JSON result goes in `fleet/commands.ts`, where both the CLI and
   `fleet serve` pick it up. Inside a command, use `console.*` and
   `spawn`/`sh` from `fleet/out.ts`, never `process.exit` or inherited stdio:
-  a served job routes that output to its log, and an exit would kill the server.
+  a served job routes that output to its log, and an exit would lose its result.
 - Bundle `onbox/cli.ts` with `bun build --target=bun` into a single file for the
   service volume; the shared helpers live in `shared/`. Scripts that still run
   from source get a `bun install` + `exec` wrapper in the service (its own

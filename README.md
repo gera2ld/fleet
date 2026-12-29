@@ -64,27 +64,13 @@ service's scheduler (`backup-volume`, `backup-prune`). A setup bundles it with
 needs no engine checkout. Service-agnostic; setup-specific scripts live in
 the setup and are copied alongside.
 
-## Commands at a glance
-
-| Goal                        | Command                                                              |
-| --------------------------- | -------------------------------------------------------------------- |
-| Preview rendered output     | `fleet render <svc> [hosts...]`                                      |
-| Create networks on hosts    | `fleet setup [hosts...]`                                             |
-| Deploy / restart / stop     | `fleet up` / `restart` / `down <svc>`                                |
-| Create or overwrite volumes | `fleet setup-volumes` / `push-volumes <svc>`                         |
-| See what is running         | `fleet status [hosts...]`                                            |
-| Back up, restore            | `fleet dump-backup`, `restic-backup`, `restic-restore`, `pg-restore` |
-| Inspect secrets             | `fleet secret list` / `check` / `show`                               |
-| Web dashboard and HTTP API  | `fleet serve [--listen host:port]`                                   |
-
-Run `fleet --help` for the full list and arguments.
-
 ## Dashboard and API
 
 Every command with a JSON result is defined once, in `fleet/commands.ts`: a zod
 input schema, a `run` that returns `{ ok, … }`, and an optional terminal
 renderer. The CLI builds its verbs from that list, and `fleet serve` builds its
-HTTP routes from it, so the two front ends never drift apart.
+HTTP routes from it, so the two front ends never drift apart. `fleet --help`
+lists the commands.
 
 - On the CLI, a command prints its output as it runs and then renders the
   result (status as tables, for example). `--json` prints the result as JSON on
@@ -96,11 +82,23 @@ HTTP routes from it, so the two front ends never drift apart.
   server's whole store, which the dashboard mirrors: the jobs, the one running
   (if any), and the status report, refreshed every minute and after each job
   (`POST /api/status/refresh` asks for one now). `GET /api/commands`
-  lists the commands with their input's JSON Schema. One job runs at a time:
-  a call while one is running gets 409 naming it. Jobs live in memory only.
-- There is **no auth**. `--listen` defaults to `127.0.0.1:7070`: bind it
-  somewhere only you can reach, such as a mesh IP that an ACL limits to your own
-  devices.
+  lists the commands with their input's JSON Schema. One job runs at a time and
+  the others wait in line. Jobs live in memory only.
+- On a loopback address (the default) no token is asked for. Anywhere else every
+  `/api` call needs a bearer token declared in `fleet.yaml`, read once at start:
+
+  ```yaml
+  tokens:
+    ci:
+      secret: FLEET_CI_TOKEN # vault entry holding the value
+      allow: [update, up] # or "*" for everything, which the dashboard needs
+  ```
+
+- The dashboard has no sign-in of its own: put a proxy before it that signs
+  people in and adds the `Authorization` header.
+- Each job runs in a process of its own, so it uses what is in the checkout now.
+  The server itself and its tokens change only on a restart.
+- For scripts, `?wait` on a run answers when the job ends, with a 500 if it failed.
 - Stream and terminal commands (`exec`, `volume run/download/upload/sqlite-dump`,
   `volume restic-restore`, `secret edit/show`, `env`, `pg-restore`) stay
   CLI-only. A served `setup` cannot ask for a sudo password, so it needs

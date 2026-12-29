@@ -1,25 +1,27 @@
 // `fleet serve`: the dashboard and an HTTP API over the same command registry
-// the CLI uses. There is no auth — bind it where only you can reach it. A run
-// is a job: POST returns its id at once, the output streams over SSE, and the
-// result is the command's JSON. Jobs live in memory and go with the process.
+// the CLI uses; auth.ts decides who may call it. A run is a job: POST returns its
+// id at once (or its outcome, with ?wait), the output streams over SSE, and the
+// result is the command's JSON. Each job is its own process (job.ts). Jobs live in memory and go with the process.
 import { join } from "node:path";
 import { z } from "zod";
+import { authenticator, type Grant } from "./auth";
 import { commands } from "./commands";
 import { commandPath, type AnyCommand, type Result } from "./command";
 import { InventoryError } from "./inv";
+import { runInProcess } from "./job";
 import { SCRIPTS } from "./paths";
 import { withSink, type Stream } from "./out";
-import { collectStatus, type StatusReport } from "./status";
+import type { StatusReport } from "./status";
 
 // The wire types, shared with the dashboard (web/src/api.ts imports them).
 export type LogEntry = { t: number; stream: Stream; text: string };
-export type JobState = "running" | "ok" | "failed" | "error";
+export type JobState = "queued" | "running" | "ok" | "failed" | "error";
 export type Job = {
   id: string;
   command: string; // registry path, e.g. "up" or "secret/check"
   input: Record<string, unknown>;
   state: JobState;
-  startedAt: string;
+  startedAt: string; // when it was asked for, until it starts
   endedAt?: string;
   result?: Result;
   error?: string;
@@ -90,15 +92,17 @@ async function buildWeb(): Promise<Map<string, Blob>> {
 
 export async function serve(listen: string): Promise<void> {
   const { hostname, port } = parseListen(listen);
-  const assets = await buildWeb();
   const api = commands.filter((c) => c.api !== false);
   const byPath = new Map(api.map((c) => [commandPath(c), c]));
+  const authenticate = await authenticator(hostname, byPath.keys());
+  const assets = await buildWeb();
 
   const jobs = new Map<string, Job>(); // insertion order = start order
   const subscribers = new Map<string, Set<(e: JobEvent) => void>>();
-  // One job at a time across every client: a second call while one runs gets
-  // 409, so several open tabs cannot pile work onto the boxes.
+  // One job at a time across every client; the others wait in line.
   let current: Job | null = null;
+  const queue: (() => void)[] = [];
+  const ended = (job: Job) => job.endedAt !== undefined;
   const emit = (id: string, e: JobEvent) => {
     for (const fn of subscribers.get(id) ?? []) fn(e);
   };
@@ -125,9 +129,9 @@ export async function serve(listen: string): Promise<void> {
       try {
         // Its progress lines are for a terminal; here they go nowhere.
         const report = await withSink({ interactive: false, write: () => {} }, () =>
-          collectStatus([]),
+          runInProcess("status", {}),
         );
-        setStatus({ report, refreshing: false });
+        setStatus({ report: report as StatusReport, refreshing: false });
       } catch (e) {
         setStatus({ ...status, error: message(e), refreshing: false });
       } finally {
@@ -146,29 +150,37 @@ export async function serve(listen: string): Promise<void> {
     if (stale || Date.now() - collectedAt > STATUS_EVERY_MS) void refreshStatus();
   };
 
-  function start(def: AnyCommand, input: Record<string, unknown>): Job | { busy: Job } {
-    if (current) return { busy: current };
+  function start(def: AnyCommand, input: Record<string, unknown>): Job {
     const job: Job = {
       id: crypto.randomUUID().slice(0, 8),
       command: commandPath(def),
       input,
-      state: "running",
+      state: "queued",
       startedAt: new Date().toISOString(),
       log: [],
     };
     jobs.set(job.id, job);
     for (const old of [...jobs.keys()].slice(0, Math.max(0, jobs.size - KEEP_JOBS))) {
-      if (jobs.get(old)?.state !== "running") jobs.delete(old);
+      if (ended(jobs.get(old)!)) jobs.delete(old);
     }
-    current = job;
+    queue.push(() => execute(def, job));
+    if (!current) queue.shift()!();
     changed();
-    console.log(`job ${job.id}: ${job.command} ${JSON.stringify(input)}`);
+    return job;
+  }
+
+  function execute(def: AnyCommand, job: Job): void {
+    current = job;
+    job.state = "running";
+    job.startedAt = new Date().toISOString();
+    changed();
+    console.log(`job ${job.id}: ${job.command} ${JSON.stringify(job.input)}`);
     const write = (stream: Stream, text: string) => {
       const entry = { t: Date.now(), stream, text };
       job.log.push(entry);
       emit(job.id, { type: "log", entry });
     };
-    withSink({ interactive: false, write }, () => def.run(input))
+    withSink({ interactive: false, write }, () => runInProcess(job.command, job.input))
       .then(
         (result: Result) => {
           job.result = result;
@@ -196,8 +208,32 @@ export async function serve(listen: string): Promise<void> {
           status = { ...status, nextAt: new Date().toISOString() };
         }
         changed();
+        queue.shift()?.();
       });
-    return job;
+  }
+
+  function whenEnded(job: Job): Promise<void> {
+    return new Promise((resolve) => {
+      if (ended(job)) return resolve();
+      follow(job.id, (e, stop) => {
+        if (e.type !== "end") return;
+        stop();
+        resolve();
+      });
+    });
+  }
+
+  // Calls fn on every event of the job until stopped.
+  function follow(id: string, fn: (e: JobEvent, stop: () => void) => void): () => void {
+    let set = subscribers.get(id);
+    if (!set) subscribers.set(id, (set = new Set()));
+    const on = (e: JobEvent) => fn(e, stop);
+    const stop = () => {
+      set.delete(on);
+      if (set.size === 0) subscribers.delete(id);
+    };
+    set.add(on);
+    return stop;
   }
 
   // Replays what the job already printed, then follows it to its end.
@@ -208,26 +244,22 @@ export async function serve(listen: string): Promise<void> {
         const send = (e: JobEvent) =>
           ctl.enqueue(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
         for (const entry of job.log) send({ type: "log", entry });
-        if (job.state !== "running") {
+        if (ended(job)) {
           send({ type: "end", job: summary(job) });
           ctl.close();
           return;
         }
-        const fn = (e: JobEvent) => {
+        const ping = setInterval(() => ctl.enqueue(": ping\n\n"), 15_000);
+        const stop = follow(job.id, (e) => {
           send(e);
           if (e.type === "end") {
             cleanup();
             ctl.close();
           }
-        };
-        const ping = setInterval(() => ctl.enqueue(": ping\n\n"), 15_000);
-        let set = subscribers.get(job.id);
-        if (!set) subscribers.set(job.id, (set = new Set()));
-        set.add(fn);
+        });
         cleanup = () => {
           clearInterval(ping);
-          set.delete(fn);
-          if (set.size === 0) subscribers.delete(job.id);
+          stop();
         };
         req.signal.addEventListener("abort", () => cleanup());
       },
@@ -240,6 +272,28 @@ export async function serve(listen: string): Promise<void> {
     });
   }
 
+  // Every /api route goes through here: 401 without a valid token, 403 when
+  // the token may not run the command the route is about. `about` answers null
+  // for what only full access may see, such as the store with every job in it.
+  type Handler<R> = (req: R, server: Bun.Server<undefined>) => Response | Promise<Response>;
+  const guard =
+    <R extends Request>(about: (req: R, may: Grant) => boolean, handle: Handler<R>): Handler<R> =>
+    (req, server) => {
+      const may = authenticate(req);
+      if (!may)
+        return Response.json(
+          { error: "a valid bearer token is required" },
+          { status: 401, headers: { "www-authenticate": "Bearer" } },
+        );
+      return about(req, may)
+        ? handle(req, server)
+        : Response.json({ error: "this token does not allow that" }, { status: 403 });
+    };
+  const full = (_req: Request, may: Grant) => may(null);
+  const runPath = (req: Request) => new URL(req.url).pathname.slice("/api/run/".length);
+  const ownJob = (req: Bun.BunRequest<"/api/jobs/:id">, may: Grant) =>
+    may(jobs.get(req.params.id)?.command ?? null);
+
   // A busy port is a plain error, not a stack trace.
   let server: ReturnType<typeof Bun.serve>;
   try {
@@ -249,48 +303,50 @@ export async function serve(listen: string): Promise<void> {
       idleTimeout: 60,
       routes: {
         "/api/commands": {
-          GET: () =>
-            Response.json(
-              api.map((c): CommandInfo => ({
-                path: commandPath(c),
-                name: c.name,
-                description: c.description,
-                args: c.args ?? [],
-                schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
-              })),
-            ),
+          GET: guard(
+            () => true,
+            () =>
+              Response.json(
+                api.map((c): CommandInfo => ({
+                  path: commandPath(c),
+                  name: c.name,
+                  description: c.description,
+                  args: c.args ?? [],
+                  schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
+                })),
+              ),
+          ),
         },
         "/api/run/*": {
-          POST: async (req) => {
-            const path = new URL(req.url).pathname.slice("/api/run/".length);
-            const def = byPath.get(path);
-            if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
-            const text = await req.text();
-            let body: unknown;
-            try {
-              body = text ? JSON.parse(text) : {};
-            } catch {
-              return Response.json({ error: "body is not JSON" }, { status: 400 });
-            }
-            const parsed = def.input.safeParse(body);
-            if (!parsed.success) {
-              return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-            }
-            const job = start(def, parsed.data);
-            if ("busy" in job) {
-              return Response.json(
-                {
-                  error: `busy: job ${job.busy.id} (${job.busy.command}) is still running`,
-                  job: summary(job.busy),
-                },
-                { status: 409 },
-              );
-            }
-            return Response.json(summary(job), { status: 202 });
-          },
+          POST: guard(
+            (req, may) => may(runPath(req)),
+            async (req, server) => {
+              const path = runPath(req);
+              const def = byPath.get(path);
+              if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
+              const text = await req.text();
+              let body: unknown;
+              try {
+                body = text ? JSON.parse(text) : {};
+              } catch {
+                return Response.json({ error: "body is not JSON" }, { status: 400 });
+              }
+              const parsed = def.input.safeParse(body);
+              if (!parsed.success) {
+                return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
+              }
+              const job = start(def, parsed.data);
+              if (!new URL(req.url).searchParams.has("wait"))
+                return Response.json(summary(job), { status: 202 });
+              // For scripts: `curl --fail-with-body` then fails when the job does.
+              server.timeout(req, 0);
+              await whenEnded(job);
+              return Response.json(job, { status: job.state === "ok" ? 200 : 500 });
+            },
+          ),
         },
         "/api/state": {
-          GET: (req) => {
+          GET: guard(full, (req) => {
             refreshIfStale();
             const etag = `"${version}"`;
             if (req.headers.get("if-none-match") === etag)
@@ -301,30 +357,30 @@ export async function serve(listen: string): Promise<void> {
               status,
             };
             return Response.json(state, { headers: { etag, "cache-control": "no-cache" } });
-          },
+          }),
         },
         "/api/jobs/:id": {
-          GET: (req) => {
+          GET: guard(ownJob, (req) => {
             const job = jobs.get(req.params.id);
             return job
               ? Response.json(job)
               : Response.json({ error: "no such job" }, { status: 404 });
-          },
+          }),
         },
         "/api/jobs/:id/events": {
-          GET: (req) => {
+          GET: guard(ownJob, (req) => {
             const job = jobs.get(req.params.id);
             return job
               ? events(job, req)
               : Response.json({ error: "no such job" }, { status: 404 });
-          },
+          }),
         },
         // Starts a refresh and answers at once; /api/state shows it running.
         "/api/status/refresh": {
-          POST: () => {
+          POST: guard(full, () => {
             void refreshStatus();
             return new Response(null, { status: 202 });
-          },
+          }),
         },
       },
       fetch(req) {

@@ -3,6 +3,7 @@ import { cn } from "~/lib/utils";
 import { ago, describe, jobs, log, now, select, selectedId, type JobSummary } from "./api";
 
 const dot: Record<JobSummary["state"], string> = {
+  queued: "bg-muted-foreground",
   running: "bg-info animate-pulse",
   ok: "bg-success",
   failed: "bg-destructive",
