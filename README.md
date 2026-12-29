@@ -98,6 +98,8 @@ lists the commands.
   people in and adds the `Authorization` header.
 - Each job runs in a process of its own, so it uses what is in the checkout now.
   The server itself and its tokens change only on a restart.
+- [`examples/fleet-serve.service`](examples/fleet-serve.service) keeps it running
+  as a systemd user service.
 - For scripts, `?wait` on a run answers when the job ends, with a 500 if it failed.
 - Stream and terminal commands (`exec`, `volume run/download/upload/sqlite-dump`,
   `volume restic-restore`, `secret edit/show`, `env`, `pg-restore`) stay
