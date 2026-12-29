@@ -131,8 +131,11 @@ export type Refresher = {
 const [refresher, setRefresher] = createSignal<Refresher | null>(null);
 export { refresher };
 export function useRefresh(r: Refresher): void {
-  setRefresher(() => r);
-  onCleanup(() => setRefresher((cur) => (cur === r ? null : cur)));
+  // A copy per page: the next page registers before this one cleans up, and
+  // pages that share a refresher would otherwise clear each other's.
+  const own = { ...r };
+  setRefresher(() => own);
+  onCleanup(() => setRefresher((cur) => (cur === own ? null : cur)));
 }
 
 // Services and Hosts both show the status report.
