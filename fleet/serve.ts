@@ -1,7 +1,8 @@
 // `fleet serve`: the dashboard and an HTTP API over the same command registry
-// the CLI uses; auth.ts decides who may call it. A run is a job: POST returns its
-// id at once (or its outcome, with ?wait), the output streams over SSE, and the
-// result is the command's JSON. Each job is its own process (job.ts). Jobs live in memory and go with the process.
+// the CLI uses; auth.ts decides who may call it. A run is a job: POST answers
+// with its result, or at once with ?async=1, and the output streams over SSE.
+// Each job is its own process (job.ts). Jobs live in memory and go with the
+// process.
 import { join } from "node:path";
 import { z } from "zod";
 import { authenticator, type Grant } from "./auth";
@@ -289,6 +290,8 @@ export async function serve(listen: string): Promise<void> {
         ? handle(req, server)
         : Response.json({ error: "this token does not allow that" }, { status: 403 });
     };
+  const flag = (req: Request, name: string) => new URL(req.url).searchParams.get(name) === "1";
+  const view = (req: Request, job: Job) => (flag(req, "detail") ? job : summary(job));
   const full = (_req: Request, may: Grant) => may(null);
   const runPath = (req: Request) => new URL(req.url).pathname.slice("/api/run/".length);
   const ownJob = (req: Bun.BunRequest<"/api/jobs/:id">, may: Grant) =>
@@ -336,12 +339,11 @@ export async function serve(listen: string): Promise<void> {
                 return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
               }
               const job = start(def, parsed.data);
-              if (!new URL(req.url).searchParams.has("wait"))
-                return Response.json(summary(job), { status: 202 });
-              // For scripts: `curl --fail-with-body` then fails when the job does.
+              if (flag(req, "async")) return Response.json(summary(job), { status: 202 });
               server.timeout(req, 0);
               await whenEnded(job);
-              return Response.json(job, { status: job.state === "ok" ? 200 : 500 });
+              // An error status, so that `curl --fail` fails when the job does.
+              return Response.json(view(req, job), { status: job.state === "ok" ? 200 : 500 });
             },
           ),
         },
@@ -363,7 +365,7 @@ export async function serve(listen: string): Promise<void> {
           GET: guard(ownJob, (req) => {
             const job = jobs.get(req.params.id);
             return job
-              ? Response.json(job)
+              ? Response.json(view(req, job))
               : Response.json({ error: "no such job" }, { status: 404 });
           }),
         },

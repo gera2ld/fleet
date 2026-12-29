@@ -77,8 +77,10 @@ lists the commands.
   stdout instead, with the run's output on stderr. A failed result exits 1.
 - `fleet serve` serves a dashboard (Solid + solid-ui, built in memory by Vite at
   start) and the API. `POST /api/run/<command>` with the input as a JSON body
-  starts a job and returns its id. `GET /api/jobs/<id>/events` streams the
-  job's output over SSE and ends with its result. `GET /api/state` is the
+  runs a job and answers with its result, with a 500 if it failed. `?detail=1`
+  adds the log, and `?async=1` answers at once with the job's id.
+  `GET /api/jobs/<id>` has the result later (and takes `?detail=1`), and
+  `GET /api/jobs/<id>/events` streams the output over SSE. `GET /api/state` is the
   server's whole store, which the dashboard mirrors: the jobs, the one running
   (if any), and the status report, refreshed every minute and after each job
   (`POST /api/status/refresh` asks for one now). `GET /api/commands`
@@ -100,7 +102,6 @@ lists the commands.
   The server itself and its tokens change only on a restart.
 - [`examples/fleet-serve.service`](examples/fleet-serve.service) keeps it running
   as a systemd user service.
-- For scripts, `?wait` on a run answers when the job ends, with a 500 if it failed.
 - Stream and terminal commands (`exec`, `volume run/download/upload/sqlite-dump`,
   `volume restic-restore`, `secret edit/show`, `env`, `pg-restore`) stay
   CLI-only. A served `setup` cannot ask for a sudo password, so it needs

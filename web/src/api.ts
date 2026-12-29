@@ -165,7 +165,7 @@ export async function run(
 ): Promise<void> {
   setNotice(null);
   try {
-    const job = await getJson<JobSummary>(`/api/run/${command}`, {
+    const job = await getJson<JobSummary>(`/api/run/${command}?async=1`, {
       method: "POST",
       body: JSON.stringify(input),
     });
