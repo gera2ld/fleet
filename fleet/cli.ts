@@ -44,7 +44,7 @@ function build(): { program: Command; diag: () => string } {
     .description("web dashboard and HTTP API over the same commands")
     .option(
       "--listen <addr>",
-      "host:port to bind (any address but loopback needs `tokens:` in fleet.yaml)",
+      "host:port or socket path to bind (whoever reaches it can run every command)",
       "127.0.0.1:7070",
     )
     .action(async (opts: { listen: string }) => {

@@ -1,11 +1,14 @@
 // `fleet serve`: the dashboard and an HTTP API over the same command registry
-// the CLI uses; auth.ts decides who may call it. A run is a job: POST answers
-// with its result, or at once with ?async=1, and the output streams over SSE.
-// Each job is its own process (job.ts). Jobs live in memory and go with the
-// process.
-import { join } from "node:path";
+// the CLI uses. A run is a job: POST answers with its result, or at once with
+// ?async=1, and the output streams over SSE. Each job is its own process
+// (job.ts). Jobs live in memory and go with the process.
+//
+// There is no sign-in: whoever reaches the address may run everything. Only web
+// pages of other sites are kept out (see `fromElsewhere`).
+import { existsSync, rmSync } from "node:fs";
+import { isIP } from "node:net";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { authenticator, type Grant } from "./auth";
 import { commands } from "./commands";
 import { commandPath, type AnyCommand, type Result } from "./command";
 import { InventoryError } from "./inv";
@@ -58,10 +61,24 @@ const STATUS_EVERY_MS = 60_000;
 
 const summary = ({ log: _log, ...rest }: Job): JobSummary => rest;
 
-function parseListen(listen: string): { hostname: string; port: number } {
+type Address = { hostname: string; port: number } | { unix: string };
+
+function parseListen(listen: string): Address {
+  if (isAbsolute(listen)) return { unix: listen };
   const m = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(listen);
-  if (!m) throw new InventoryError(`serve: --listen wants host:port, got '${listen}'`);
+  if (!m)
+    throw new InventoryError(`serve: --listen wants host:port or a socket path, got '${listen}'`);
   return { hostname: m[1] ?? m[2]!, port: Number(m[3]) };
+}
+
+// A killed server leaves its socket file behind, and binding to it would fail.
+async function removeStaleSocket(unix: string): Promise<void> {
+  if (!existsSync(unix)) return;
+  const live = await fetch("http://localhost/", { unix }).then(
+    () => true,
+    () => false,
+  );
+  if (!live) rmSync(unix);
 }
 
 // The dashboard is built once per start, in memory (write: false), so there
@@ -92,10 +109,9 @@ async function buildWeb(): Promise<Map<string, Blob>> {
 }
 
 export async function serve(listen: string): Promise<void> {
-  const { hostname, port } = parseListen(listen);
+  const address = parseListen(listen);
   const api = commands.filter((c) => c.api !== false);
   const byPath = new Map(api.map((c) => [commandPath(c), c]));
-  const authenticate = await authenticator(hostname, byPath.keys());
   const assets = await buildWeb();
 
   const jobs = new Map<string, Job>(); // insertion order = start order
@@ -250,7 +266,8 @@ export async function serve(listen: string): Promise<void> {
           ctl.close();
           return;
         }
-        const ping = setInterval(() => ctl.enqueue(": ping\n\n"), 15_000);
+        // Bun drops a connection after 10 quiet seconds.
+        const ping = setInterval(() => ctl.enqueue(": ping\n\n"), 5_000);
         const stop = follow(job.id, (e) => {
           send(e);
           if (e.type === "end") {
@@ -273,82 +290,64 @@ export async function serve(listen: string): Promise<void> {
     });
   }
 
-  // Every /api route goes through here: 401 without a valid token, 403 when
-  // the token may not run the command the route is about. `about` answers null
-  // for what only full access may see, such as the store with every job in it.
+  // Every /api route goes through here.
   type Handler<R> = (req: R, server: Bun.Server<undefined>) => Response | Promise<Response>;
   const guard =
-    <R extends Request>(about: (req: R, may: Grant) => boolean, handle: Handler<R>): Handler<R> =>
-    (req, server) => {
-      const may = authenticate(req);
-      if (!may)
-        return Response.json(
-          { error: "a valid bearer token is required" },
-          { status: 401, headers: { "www-authenticate": "Bearer" } },
-        );
-      return about(req, may)
-        ? handle(req, server)
-        : Response.json({ error: "this token does not allow that" }, { status: 403 });
-    };
+    <R extends Request>(handle: Handler<R>): Handler<R> =>
+    (req, server) =>
+      fromElsewhere(req)
+        ? Response.json({ error: "open fleet by its IP address or localhost" }, { status: 403 })
+        : handle(req, server);
   const flag = (req: Request, name: string) => new URL(req.url).searchParams.get(name) === "1";
   const view = (req: Request, job: Job) => (flag(req, "detail") ? job : summary(job));
-  const full = (_req: Request, may: Grant) => may(null);
   const runPath = (req: Request) => new URL(req.url).pathname.slice("/api/run/".length);
-  const ownJob = (req: Bun.BunRequest<"/api/jobs/:id">, may: Grant) =>
-    may(jobs.get(req.params.id)?.command ?? null);
 
   // A busy port is a plain error, not a stack trace.
   let server: ReturnType<typeof Bun.serve>;
   try {
+    if ("unix" in address) await removeStaleSocket(address.unix);
     server = Bun.serve({
-      hostname,
-      port,
-      idleTimeout: 60,
+      ...address,
       routes: {
         "/api/commands": {
-          GET: guard(
-            () => true,
-            () =>
-              Response.json(
-                api.map((c): CommandInfo => ({
-                  path: commandPath(c),
-                  name: c.name,
-                  description: c.description,
-                  args: c.args ?? [],
-                  schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
-                })),
-              ),
+          GET: guard(() =>
+            Response.json(
+              api.map((c): CommandInfo => ({
+                path: commandPath(c),
+                name: c.name,
+                description: c.description,
+                args: c.args ?? [],
+                schema: z.toJSONSchema(c.input, { io: "input" }) as InputSchema,
+              })),
+            ),
           ),
         },
         "/api/run/*": {
-          POST: guard(
-            (req, may) => may(runPath(req)),
-            async (req, server) => {
-              const path = runPath(req);
-              const def = byPath.get(path);
-              if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
-              const text = await req.text();
-              let body: unknown;
-              try {
-                body = text ? JSON.parse(text) : {};
-              } catch {
-                return Response.json({ error: "body is not JSON" }, { status: 400 });
-              }
-              const parsed = def.input.safeParse(body);
-              if (!parsed.success) {
-                return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-              }
-              const job = start(def, parsed.data);
-              if (flag(req, "async")) return Response.json(summary(job), { status: 202 });
-              server.timeout(req, 0);
-              await whenEnded(job);
-              // An error status, so that `curl --fail` fails when the job does.
-              return Response.json(view(req, job), { status: job.state === "ok" ? 200 : 500 });
-            },
-          ),
+          POST: guard(async (req, server) => {
+            const path = runPath(req);
+            const def = byPath.get(path);
+            if (!def) return Response.json({ error: `no command '${path}'` }, { status: 404 });
+            const text = await req.text();
+            let body: unknown;
+            try {
+              body = text ? JSON.parse(text) : {};
+            } catch {
+              return Response.json({ error: "body is not JSON" }, { status: 400 });
+            }
+            const parsed = def.input.safeParse(body);
+            if (!parsed.success) {
+              return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
+            }
+            const job = start(def, parsed.data);
+            if (flag(req, "async")) return Response.json(summary(job), { status: 202 });
+            server.timeout(req, 0);
+            await whenEnded(job);
+            // An error status, so that `curl --fail` fails when the job does.
+            return Response.json(view(req, job), { status: job.state === "ok" ? 200 : 500 });
+          }),
         },
         "/api/state": {
-          GET: guard(full, (req) => {
+          GET: guard((req) => {
             refreshIfStale();
             const etag = `"${version}"`;
             if (req.headers.get("if-none-match") === etag)
@@ -362,7 +361,7 @@ export async function serve(listen: string): Promise<void> {
           }),
         },
         "/api/jobs/:id": {
-          GET: guard(ownJob, (req) => {
+          GET: guard((req: Bun.BunRequest<"/api/jobs/:id">) => {
             const job = jobs.get(req.params.id);
             return job
               ? Response.json(view(req, job))
@@ -370,7 +369,7 @@ export async function serve(listen: string): Promise<void> {
           }),
         },
         "/api/jobs/:id/events": {
-          GET: guard(ownJob, (req) => {
+          GET: guard((req: Bun.BunRequest<"/api/jobs/:id">) => {
             const job = jobs.get(req.params.id);
             return job
               ? events(job, req)
@@ -379,7 +378,7 @@ export async function serve(listen: string): Promise<void> {
         },
         // Starts a refresh and answers at once; /api/state shows it running.
         "/api/status/refresh": {
-          POST: guard(full, () => {
+          POST: guard(() => {
             void refreshStatus();
             return new Response(null, { status: 202 });
           }),
@@ -404,9 +403,21 @@ export async function serve(listen: string): Promise<void> {
   } catch (e) {
     throw new InventoryError(`serve: cannot listen on ${listen}: ${message(e)}`);
   }
-  console.log(`fleet serve: http://${server.hostname}:${server.port} (${api.length} commands)`);
+  const at = "unix" in address ? address.unix : `http://${server.hostname}:${server.port}`;
+  console.log(`fleet serve: ${at} (${api.length} commands)`);
   // Keep the process (and its jobs) alive until it is stopped.
   await new Promise(() => {});
+}
+
+// A browser on this network would also send what any web page asks it to. Such a
+// request names the page's site as its Origin, or as its Host when that site's
+// name was made to resolve to this address (DNS rebinding).
+function fromElsewhere(req: Request): boolean {
+  const host = req.headers.get("host") ?? "";
+  const name = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
+  if (name !== "localhost" && !isIP(name)) return true;
+  const origin = req.headers.get("origin");
+  return origin !== null && origin !== `http://${host}`;
 }
 
 function message(e: unknown): string {

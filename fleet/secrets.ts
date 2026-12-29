@@ -6,15 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
-import {
-  InventoryError,
-  ROOT,
-  hostsFor,
-  inventory,
-  serviceDir,
-  serviceNames,
-  volumeFiles,
-} from "./inv";
+import { InventoryError, ROOT, hostsFor, serviceDir, serviceNames, volumeFiles } from "./inv";
 
 // The fnox backend is the default; point FLEET_VAULT_FILES at another
 // TOML [secrets] table to reuse the report against a compatible vault.
@@ -109,7 +101,6 @@ function report(): { rows: SecretRow[]; vault: number } {
     uses.set(name, entry);
   };
 
-  for (const { secret } of Object.values(inventory().tokens)) use(secret, "fleet.yaml", false);
   for (const svc of serviceNames()) {
     const hosts = hostsFor(svc, []);
     for (const path of templateSources(svc)) {

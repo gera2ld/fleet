@@ -1,10 +1,10 @@
-# systemd user unit for `fleet serve`. Adjust the paths and the address, save it as
+# systemd user unit for `fleet serve`. Adjust the paths, save it as
 # ~/.config/systemd/user/fleet-serve.service, then:
 #   systemctl --user enable --now fleet-serve
 #   loginctl enable-linger    # start at boot, without a login
 [Unit]
 Description=fleet dashboard and API
-# Keep retrying: at boot the address below may not be up yet.
+# Never stop retrying.
 StartLimitIntervalSec=0
 
 [Service]
@@ -12,8 +12,9 @@ StartLimitIntervalSec=0
 WorkingDirectory=%h/Projects/stacks
 # Where bun, gomplate, git, ssh and the secret provider are.
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# An address other than loopback needs `tokens:` in fleet.yaml.
-ExecStart=/usr/bin/env bunx fleet serve --listen 127.0.0.1:7070
+# ~/.local/state/fleet: whoever can open the socket in it can run every command.
+StateDirectory=fleet
+ExecStart=/usr/bin/env bunx fleet serve --listen %S/fleet/fleet.sock
 Restart=always
 RestartSec=5
 

@@ -86,20 +86,14 @@ lists the commands.
   (`POST /api/status/refresh` asks for one now). `GET /api/commands`
   lists the commands with their input's JSON Schema. One job runs at a time and
   the others wait in line. Jobs live in memory only.
-- On a loopback address (the default) no token is asked for. Anywhere else every
-  `/api` call needs a bearer token declared in `fleet.yaml`, read once at start:
-
-  ```yaml
-  tokens:
-    ci:
-      secret: FLEET_CI_TOKEN # vault entry holding the value
-      allow: [update, up] # or "*" for everything, which the dashboard needs
-  ```
-
-- The dashboard has no sign-in of its own: put a proxy before it that signs
-  people in and adds the `Authorization` header.
+- There is no sign-in: whoever reaches the address can run every command.
+  `--listen` also takes the path of a Unix socket, which only those who may open
+  the file can reach: mount its directory into the containers that should.
+- Web pages of other sites are refused, and so is any host but `localhost` or an
+  IP address. A proxy that signs people in has to send `localhost` as `Host`, and
+  `http://localhost` as `Origin` in place of its own.
 - Each job runs in a process of its own, so it uses what is in the checkout now.
-  The server itself and its tokens change only on a restart.
+  The server itself changes only on a restart.
 - [`examples/fleet-serve.service`](examples/fleet-serve.service) keeps it running
   as a systemd user service.
 - Stream and terminal commands (`exec`, `volume run/download/upload/sqlite-dump`,

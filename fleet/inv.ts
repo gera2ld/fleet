@@ -77,13 +77,6 @@ const InventorySchema = z.strictObject({
   // name -> ssh target (empty targets fail at sshTarget, like before).
   servers: z.record(z.string().min(1), z.string()),
   env: EnvBlocksSchema.default({}),
-  // Who may call `fleet serve` (see auth.ts): name -> vault entry + commands.
-  tokens: z
-    .record(
-      z.string().min(1),
-      z.strictObject({ secret: z.string().min(1), allow: z.array(z.string().min(1)).min(1) }),
-    )
-    .default({}),
 });
 
 export type Inventory = z.output<typeof InventorySchema>;
@@ -100,14 +93,14 @@ export function inventory(): Inventory {
       .join("; ");
     fail(`fleet.yaml: invalid: ${detail}`);
   }
-  const { servers, env, tokens } = parsed.data;
+  const { servers, env } = parsed.data;
   if ("default" in servers) fail(`fleet(.local).yaml: 'default' is reserved, rename that server`);
   for (const k of Object.keys(env)) {
     if (k !== "default" && !(k in servers)) {
       fail(`fleet.yaml: env block for '${k}' matches no server in inventory`);
     }
   }
-  return { servers, env, tokens };
+  return { servers, env };
 }
 
 export function servers(): Record<string, string> {
