@@ -10,6 +10,7 @@ import { prepareService } from "./prepare";
 import { collectStatus, printStatus } from "./status";
 import { setup } from "./host";
 import { update } from "./update";
+import { check, printCheck } from "./check";
 import { printSecrets, secretCheck, secretList } from "./secrets";
 
 const service = z.string().describe("service name");
@@ -28,6 +29,13 @@ export const commands: AnyCommand[] = [
     args: ["hosts"],
     run: (i) => collectStatus(i.hosts),
     print: printStatus,
+  }),
+  defineCommand({
+    name: ["check"],
+    description: "can this machine read every vault secret and env file? (fails on any problem)",
+    input: z.object({}),
+    run: () => check(),
+    print: printCheck,
   }),
   defineCommand({
     name: ["render"],

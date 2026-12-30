@@ -217,6 +217,9 @@ env: # precedence: fleet default < fleet <host>
 - `secret list` prints vault entries with their projects; `secret check`
   prints only the drift (`missing` / `unused` / `per-host`) and exits non-zero.
   Only keys are read, never values.
+- `check` adds the values to that: every vault entry and every `.env.enc` in
+  `_envs/` has to open on this machine. It prints names only. Run it on each
+  center after changing a key.
 
 ## Adding a service — recipe
 
